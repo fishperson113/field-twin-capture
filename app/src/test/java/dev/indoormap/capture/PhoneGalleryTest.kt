@@ -3,6 +3,7 @@ package dev.indoormap.capture
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.ProviderInfo
 import android.database.Cursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -68,8 +69,8 @@ class PhoneGalleryTest {
         val destination = temp.newFile()
         val store = Store(destination)
         val context = RuntimeEnvironment.getApplication()
-        store.attachInfo(context,null)
-        ShadowContentResolver.registerProviderInternal("media",store)
+        store.attachInfo(context, ProviderInfo().apply { authority = MediaStore.AUTHORITY })
+        ShadowContentResolver.registerProviderInternal(MediaStore.AUTHORITY, store)
         val gallery = PhoneGallery(context)
         val input = temp.newFile("video.mp4").apply { writeText("test bytes") }
         try {
