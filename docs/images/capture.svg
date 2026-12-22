@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="520" viewBox="0 0 1200 520" role="img" aria-labelledby="title desc">
+  <title id="title">Field Twin Capture records an indoor walkthrough and saves one ZIP.</title>
+  <desc id="desc">Illustration of the camera recording a corridor, with a timestamp and motion readings. A ZIP contains the media, sensor samples and timing tables.</desc>
+  <defs>
+    <linearGradient id="paper" x2="1" y2=".35">
+      <stop stop-color="#d2e9e2"/><stop offset="1" stop-color="#f1f6ef"/>
+    </linearGradient>
+    <linearGradient id="floor" x2="0" y2="1">
+      <stop stop-color="#8c948d"/><stop offset="1" stop-color="#d8c9ae"/>
+    </linearGradient>
+    <linearGradient id="wall">
+      <stop stop-color="#805431"/><stop offset=".9" stop-color="#cd9967"/>
+    </linearGradient>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#72bab9"/><stop offset="1" stop-color="#f4f9e6"/>
+    </linearGradient>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#579387" opacity=".26"/>
+    </pattern>
+    <clipPath id="screen"><rect width="224" height="434" rx="28"/></clipPath>
+    <g id="tile"><rect width="60" height="60" rx="17" fill="#d4eae1"/></g>
+  </defs>
+  <rect width="1200" height="520" rx="24" fill="url(#paper)"/>
+  <rect x="30" y="30" width="436" height="460" fill="url(#dots)"/>
+  <circle cx="246" cy="260" r="197" stroke="#a7cfc4" fill="none"/>
+  <circle cx="246" cy="260" r="166" fill="#c0e0d5"/>
+  <g font-family="Arial, sans-serif">
+    <!-- Simplified recording view with a purpose-drawn corridor. -->
+    <g transform="translate(134 43)">
+      <rect x="1" y="4" width="240" height="450" rx="37" fill="#468575" opacity=".19"/>
+      <rect x="-9" y="-9" width="242" height="452" rx="37" fill="#142825"/>
+      <rect x="-6" y="-6" width="236" height="446" rx="34" fill="#080e10" stroke="#617974" stroke-width="1.5"/>
+      <g clip-path="url(#screen)">
+        <path fill="#090c0e" d="M0 0H224V434H0Z"/>
+        <path fill="#e2d6b8" d="M0 0H224V340H0Z"/>
+        <path fill="#fcf7e3" d="M0 0H224V37L144 138H98L0 62Z"/>
+        <path fill="#c5bda3" d="M0 0H24L106 139H94L0 64ZM213 0H224V39L144 139H137Z"/>
+        <path fill="#b2afa1" d="M86 12H165L133 136H116Z"/>
+        <path stroke="#faf9ec" stroke-width="4" d="M91 40H157M99 71H150M107 96H143M112 116H138M116 130H134"/>
+        <path fill="url(#wall)" d="M0 56L98 138V200L0 287Z"/>
+        <path fill="#3c3831" d="M6 81L51 112V241L6 282ZM66 126L83 138V214L66 230ZM89 142L95 145V204L89 209Z"/>
+        <path fill="#5b8279" d="M14 95L46 116V238L14 265ZM69 133L81 141V211L69 221Z"/>
+        <path stroke="#253d38" stroke-width="3" d="M33 108V251M12 134L48 149"/>
+        <path stroke="#fdf0c7" stroke-width="2" d="M41 174V189M77 172V181"/>
+        <path fill="#fff8e2" d="M98 138H144V200H98Z"/>
+        <path fill="#5c7064" d="M110 154H134V200H110Z"/>
+        <path fill="#a7cfbc" d="M112 157H132V186H112Z"/>
+        <path stroke="#4f7368" stroke-width="2" d="M122 157V200"/>
+        <path fill="url(#sky)" d="M144 138L224 37V273L144 200Z"/>
+        <path fill="#7da17c" d="M144 170L151 165L157 170L166 161L175 166L184 155L191 159L205 144L224 147V280L144 200Z"/>
+        <path fill="#436d58" d="M144 187L156 178L170 185L182 171L210 182L224 161V280L144 200Z"/>
+        <path fill="#f4eacd" d="M144 138L149 131V205L144 201ZM157 120L162 114V218L157 214ZM176 96L184 86V238L176 232ZM208 54L221 40V270L208 259Z"/>
+        <path stroke="#415f56" stroke-width="2" d="M150 131V207M163 114V217M185 86V238M222 40V270M144 162L224 146"/>
+        <path fill="url(#floor)" d="M0 287L98 200H144L224 273V340H0Z"/>
+        <path fill="#ffefbe" d="M148 204L156 211L95 223L90 216ZM163 218L175 230L86 250L80 237ZM184 239L208 259L61 302L48 274Z"/>
+        <path fill="none" stroke="#827e6e" opacity=".5" d="M84 213H159M59 235H182M19 271H222M0 320H224M110 200L52 340M130 200L172 340"/>
+        <g fill="#081411" opacity=".78">
+          <rect x="8" y="15" width="30" height="30" rx="15"/><rect x="186" y="15" width="30" height="30" rx="15"/>
+          <rect x="78" y="17" width="68" height="26" rx="13"/><rect x="9" y="292" width="174" height="39" rx="6"/>
+        </g>
+        <g fill="white">
+          <rect x="21" y="23" width="4" height="9" rx="2"/>
+          <path stroke="white" fill="none" stroke-width="1.5" d="M18 29a5 5 0 0 0 10 0M23 34V38M201 22V37"/>
+          <path d="M195 23H206V31H195Z" transform="translate(5) scale(.98 1)"/>
+          <text x="102" y="34" font-size="12" font-weight="bold">00:18</text>
+          <text x="16" y="308" font-size="11" font-weight="bold">2026-12-22  09:42:18</text>
+          <text x="16" y="322" font-size="9">9.8 m/s²    ·    0.21 rad/s    ·    1008 hPa</text>
+          <text x="112" y="365" text-anchor="middle" font-size="11" letter-spacing="1.6" font-weight="bold" fill="#9ae7c8">VIDEO</text>
+          <circle cx="112" cy="397" r="23" fill="none" stroke="white" stroke-width="2"/>
+          <rect x="102" y="387" width="20" height="20" rx="4" fill="#ff584f"/>
+          <circle cx="92" cy="30" r="4" fill="#ff584f"/>
+          <circle cx="189" cy="397" r="12"/>
+        </g>
+      </g>
+    </g>
+    <path d="M395 260H513" stroke="#347c69" stroke-width="3" stroke-dasharray="4 9" stroke-linecap="round"/>
+    <path d="M501 249L513 260L501 271" stroke="#347c69" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <g transform="translate(558 65)" fill="#123e36">
+      <path fill="#176454" d="M0 6Q0 0 6 0H30L44 14V47Q44 53 38 53H6Q0 53 0 47Z"/>
+      <path fill="#8bceb8" d="M30 0V14H44ZM15 0H21V5H15ZM21 5H27V10H21ZM15 10H21V15H15ZM21 15H27V20H21Z"/>
+      <text x="22" y="42" fill="white" text-anchor="middle" font-size="15" font-weight="bold">ZIP</text>
+      <text x="64" y="39" font-size="40" letter-spacing="-1" font-weight="bold">One ZIP per capture</text>
+      <path stroke="#afcfc3" d="M0 83H574M0 190H574M0 297H574"/>
+      <g transform="translate(0 106)">
+        <use xlink:href="#tile"/>
+        <path d="M18 19H34Q37 19 37 22V38Q37 41 34 41H18Q15 41 15 38V22Q15 19 18 19ZM37 26L46 21V39L37 34" fill="none" stroke="#186453" stroke-width="2.8" stroke-linejoin="round"/>
+        <text x="81" y="24" font-size="25" font-weight="bold">Video or photo</text>
+        <text x="81" y="54" font-size="20" fill="#355b51">MP4 with optional audio, or a JPEG</text>
+      </g>
+      <g transform="translate(0 213)">
+        <use xlink:href="#tile"/>
+        <path d="M12 31H19L24 20L31 42L36 24L40 31H48" fill="none" stroke="#186453" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+        <text x="81" y="24" font-size="25" font-weight="bold">Sensor readings</text>
+        <text x="81" y="54" font-size="20" fill="#355b51">Raw motion data and CSV tables</text>
+      </g>
+      <g transform="translate(0 320)">
+        <use xlink:href="#tile"/>
+        <g stroke="#186453" stroke-width="2.8" fill="none"><circle cx="30" cy="30" r="15"/><path d="M30 21V31L37 35" stroke-linecap="round"/></g>
+        <text x="81" y="24" font-size="25" font-weight="bold">Timing and metadata</text>
+        <text x="81" y="54" font-size="20" fill="#355b51">Timestamps, clock offsets and checksums</text>
+      </g>
+    </g>
+  </g>
+</svg>
