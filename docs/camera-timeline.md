@@ -1,6 +1,6 @@
 # Camera timeline · session 1.2
 
-The capture unit is one video with optional snapshots, one standalone photo or one sensor recording. Identifiers and timestamps bind the evidence. File modification times and the wall clock are unsuitable for stream alignment. Sessions remain private until the operator explicitly exports them.
+The capture unit is one video with optional snapshots, one standalone photo or one sensor recording. Identifiers and timestamps bind the evidence. File modification times and the wall clock are unsuitable for stream alignment. The private session includes sensor and timing files. The optional phone gallery copy contains the JPEG or MP4 only and follows the phone’s backup settings.
 
 | File | Interpretation |
 | --- | --- |

@@ -20,6 +20,7 @@ import java.io.File
 class SurveyViewModel(application: Application) : AndroidViewModel(application) {
     private val recorder = AndroidCaptureRepository(application)
     val state = recorder.state
+    val gallery = recorder.gallery
     private val mutableBusy = MutableStateFlow(false)
     val busy = mutableBusy.asStateFlow()
     private val photos = Executors.newSingleThreadExecutor()

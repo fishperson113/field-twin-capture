@@ -34,15 +34,21 @@ jobs:
       - name: Install Android SDK packages
         run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
 
-      - name: Test export contract and assemble debug APK
-        run: gradle :app:testDebugUnitTest :app:assembleDebug --console=plain
+      - name: Test export contract and assemble compact APK
+        run: gradle :app:testDebugUnitTest :app:assembleCompact --console=plain
+
+      - name: Check APK signature and size
+        run: |
+          apk=app/build/outputs/apk/compact/app-compact.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          echo "Compact APK · $(stat -c %s "$apk") bytes" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Validate Python contract fixtures
         run: python3 -m unittest discover -s pipeline -v
 
       - uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: app-compact
+          path: app/build/outputs/apk/compact/app-compact.apk
           if-no-files-found: error
           retention-days: 14

@@ -23,6 +23,7 @@ import java.util.UUID
 
 class AndroidCaptureRepository(context: Context) : SensorEventListener {
     private val app = context.applicationContext
+    val gallery = PhoneGallery(app)
     private val manager = app.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val base = File(app.filesDir, "sessions").also { it.mkdirs() }
     private val guard = Any()
@@ -76,8 +77,8 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
 
     private fun updateSessions() {
         val sessions = base.listFiles().orEmpty().filter { it.isDirectory }.mapNotNull { dir ->
-            runCatching { val m = SessionFiles.json(File(dir, "manifest.json")); SessionSummary(dir.name, m.optString("site_name"), m.optString("status")) }.getOrNull()
-        }.sortedByDescending { File(base, it.id).lastModified() }
+            runCatching { val m = SessionFiles.json(File(dir, "manifest.json")); SessionSummary(dir.name, m.optString("site_name"), m.optString("status"), m.optLong("start_utc_ms",dir.lastModified())) }.getOrNull()
+        }.sortedByDescending { it.takenAt }
         mutable.value = mutable.value.copy(sessions = sessions)
     }
 
@@ -187,8 +188,9 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
                     runCatching { SessionFiles.write(File(dir,"video.json"),video) }
                         .onFailure { interruptedReason = "Video metadata failed" }
                     if (event.hasError()) interruptedReason = "Video error ${event.error}"
+                    else gallery.publish(File(dir, "video.mp4"), manifest.getLong("start_utc_ms"))
                     try { finishInternal(interruptedReason != null, interruptedReason ?: "User stopped") }
-                    finally { if (closing) thread.quitSafely() }
+                    finally { if (closing) { gallery.close(); thread.quitSafely() } }
                 }
             }
         }
@@ -286,7 +288,10 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
                 .put("quality", "original_jpeg").put("width", image.width).put("height", image.height)
                 .put("rotation_degrees", image.imageInfo.rotationDegrees).put("crop_rect", image.cropRect.flattenToString())
                 .put("camera_metadata_path", "camera.json"))
-            persist(); mutable.value = mutable.value.copy(photoCount = photos.length(), message = "Photo saved")
+            persist()
+            gallery.publish(File(dir,path), photos.getJSONObject(photos.length()-1).getLong("estimated_utc_ms"),
+                image.imageInfo.rotationDegrees)
+            mutable.value = mutable.value.copy(photoCount = photos.length(), message = "Photo saved")
         } catch (e: Exception) { message("Could not save photo · ${e.message}") }
         finally { image.close(); mutable.value = mutable.value.copy(photoPending = false) }
     }
@@ -349,7 +354,7 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
             synchronized(guard) {
                 closing = true
                 runCatching { finishInternal(true, "Recorder closed") }
-                if (recording == null) thread.quitSafely()
+                if (recording == null) { gallery.close(); thread.quitSafely() }
             }
         }
     }

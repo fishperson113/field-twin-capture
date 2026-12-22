@@ -1,7 +1,7 @@
 package dev.indoormap.capture
 
 enum class Mode { PHOTO, VIDEO, SENSORS }
-data class SessionSummary(val id: String, val site: String, val status: String)
+data class SessionSummary(val id: String, val site: String, val status: String, val takenAt: Long)
 data class RecorderState(
     val sessionId: String? = null,
     val recording: Boolean = false,
