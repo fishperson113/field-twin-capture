@@ -17,6 +17,12 @@ import java.util.zip.ZipFile
 class CaptureTimingTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun csvTimeIncludesSignedNanosecondsWithoutRounding() {
+        assertEquals("-0.000000001", CaptureTiming.seconds(-1))
+        assertEquals("0.000000000", CaptureTiming.seconds(0))
+        assertEquals("1200.000000012", CaptureTiming.seconds(1200000000012))
+    }
+
     @Test fun identifiesUniqueSequenceWithDroppedFramesAndMediaOffset() {
         val pts = listOf(17000L,50000L,82000L,116000L,148000L,215000L,249000L,280000L,315000L,348000L)
         val origin = 60_000_000_000L

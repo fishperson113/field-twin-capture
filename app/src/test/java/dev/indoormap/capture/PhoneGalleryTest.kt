@@ -18,6 +18,10 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
 import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], manifest = Config.NONE)
@@ -139,6 +143,33 @@ class PhoneGalleryTest {
             assertTrue(runCatching { archives.publish(dir, "failure.zip") }.isFailure)
             assertEquals("delete", store.actions.last())
             assertEquals("frame data", movie.readText())
+        } finally { gallery.close() }
+    }
+
+    @Test fun captureSavesBeforeShareAndReusesZip() {
+        val app = RuntimeEnvironment.getApplication()
+        val destination = temp.newFile("stored.zip")
+        val store = Store(destination)
+        store.attachInfo(app, ProviderInfo().apply { authority = MediaStore.AUTHORITY })
+        ShadowContentResolver.registerProviderInternal(MediaStore.AUTHORITY, store)
+        val gallery = PhoneGallery(app)
+        val archives = ArchiveStore(app, gallery)
+        val id = UUID.randomUUID().toString()
+        val dir = File(app.filesDir, "sessions/$id").apply { mkdirs() }
+        File(dir, "manifest.json").writeText("""{"auto_archive":true,"status":"complete","session_id":"$id","warnings":[]}""")
+        for (path in listOf("photos.json","audio.json")) File(dir, path).writeText("[]")
+        File(dir, "imu.jsonl").writeText("private motion samples")
+        val movie = File(dir, "video.mp4").apply { writeText("frame data") }
+        try {
+            archives.enqueue(dir)
+            runBlocking { withTimeout(5000) { archives.saving.first { id !in it } } }
+            assertNull(archives.error.value)
+            assertFalse(movie.exists())
+            assertEquals(ArchivePreview.AUTHORITY, gallery.latest.value?.uri?.authority)
+            assertEquals(listOf("insert 1", "publish 0"), store.actions)
+            val intent = runBlocking { archives.share(listOf(id)) }
+            assertEquals(Intent.ACTION_SEND, intent.action)
+            assertEquals(2, store.actions.size)
         } finally { gallery.close() }
     }
 }

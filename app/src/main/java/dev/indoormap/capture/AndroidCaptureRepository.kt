@@ -38,7 +38,7 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
     private var photos = JSONArray()
     private var landmarks = JSONArray()
     private var closures = JSONArray()
-    private var audioTracks = JSONArray()
+    private val audioTracks = JSONArray()
     private val readings = mutableMapOf<Int, Float>()
     private var nextReading = 0L
     private val row = StringBuilder(200)
@@ -59,6 +59,8 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
     suspend fun refresh() = withContext(Dispatchers.IO) {
         // A recording manifest from another process cannot still have an active writer here.
         synchronized(guard) {
+            // This runs once per repository, before its first capture.
+            if (root == null) base.listFiles().orEmpty().filter { it.isFile && it.extension == "new" }.forEach { it.delete() }
             for (dir in base.listFiles().orEmpty().filter { it.isDirectory }) {
                 val file = File(dir, "manifest.json")
                 if (!file.exists()) continue
@@ -103,7 +105,7 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
             interruptedReason = null
             check(base.usableSpace > 100L * 1024 * 1024) { "Free at least 100 MB to start recording" }
             val dir = File(base, UUID.randomUUID().toString()); check(dir.mkdirs())
-            root = dir; photos = JSONArray(); landmarks = JSONArray(); closures = JSONArray(); audioTracks = JSONArray(); stats.clear(); readings.clear(); nextReading = 0L
+            root = dir; photos = JSONArray(); landmarks = JSONArray(); closures = JSONArray(); stats.clear(); readings.clear(); nextReading = 0L
             val capabilities = JSONArray()
             sensorTypes.forEach { (type, name) ->
                 val sensor = manager.getDefaultSensor(type)
@@ -134,7 +136,7 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
             if (mode == Mode.VIDEO) {
                 startVideo(dir, checkNotNull(output), enableAudio)
             }
-            persist()
+            SessionFiles.write(File(dir, "manifest.json"), manifest)
         }
     }
 
@@ -218,6 +220,12 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
         SessionFiles.write(File(dir, "manifest.json"), manifest)
     }
 
+    private fun currentReadings() = listOfNotNull(
+        readings[Sensor.TYPE_ACCELEROMETER]?.let { "%.1f m/s²".format(java.util.Locale.US,it) },
+        readings[Sensor.TYPE_GYROSCOPE]?.let { "%.2f rad/s".format(java.util.Locale.US,it) },
+        readings[Sensor.TYPE_PRESSURE]?.let { "%.1f hPa".format(java.util.Locale.US,it) }
+    ).joinToString("   ·   ")
+
     override fun onSensorChanged(e: SensorEvent): Unit = synchronized(guard) {
         if (!mutable.value.recording || e.timestamp < mutable.value.startNs) return
         val name = sensorTypes[e.sensor.type] ?: return
@@ -227,13 +235,13 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
             // Only fixed sensor names and finite numbers reach this hot path.
             if (e.values.any { !it.isFinite() }) return
             row.setLength(0)
-            row.append("{\\"sensor\\":\\"").append(name).append("\\",\\"t_ns\\":").append(e.timestamp)
-                .append(",\\"values\\":[")
+            row.append("{\"sensor\":\"").append(name).append("\",\"t_ns\":").append(e.timestamp)
+                .append(",\"values\":[")
             for (i in e.values.indices) {
                 if (i != 0) row.append(',')
                 row.append(e.values[i])
             }
-            row.append("],\\"accuracy\\":").append(e.accuracy).append('}')
+            row.append("],\"accuracy\":").append(e.accuracy).append('}')
             writer?.apply { write(row.toString()); newLine() }
             when (e.sensor.type) {
                 Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_GYROSCOPE -> {
@@ -244,12 +252,7 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
             }
             if (manifest.optBoolean("stamp") && e.timestamp >= nextReading) {
                 nextReading = e.timestamp + 500_000_000L
-                val line = listOfNotNull(
-                    readings[Sensor.TYPE_ACCELEROMETER]?.let { "%.1f m/s²".format(java.util.Locale.US,it) },
-                    readings[Sensor.TYPE_GYROSCOPE]?.let { "%.2f rad/s".format(java.util.Locale.US,it) },
-                    readings[Sensor.TYPE_PRESSURE]?.let { "%.1f hPa".format(java.util.Locale.US,it) }
-                ).joinToString("   ·   ")
-                mutable.value = mutable.value.copy(readings = line)
+                mutable.value = mutable.value.copy(readings = currentReadings())
             }
             if (record.count > 0) record.maxGap = maxOf(record.maxGap, e.timestamp - record.last)
             record.last = e.timestamp; record.count++
@@ -282,7 +285,10 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
                     .put("related_photo_id", if (photos.length() > 0) photos.getJSONObject(photos.length()-1).getString("id") else JSONObject.NULL)
                     .put("association", "last_photo_reference_not_spatial_confirmation"))
             }
-            persist(); mutable.value = mutable.value.copy(landmarkCount = landmarks.length(), message = if (revisit) "Revisit saved" else "Marker saved")
+            val site = checkNotNull(root)
+            if (revisit) SessionFiles.write(File(site, "loop_closures.json"), closures)
+            else SessionFiles.write(File(site, "landmarks.json"), landmarks)
+            mutable.value = mutable.value.copy(landmarkCount = landmarks.length(), message = if (revisit) "Revisit saved" else "Marker saved")
         }
     }
 
@@ -292,36 +298,49 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
         (root ?: error("No session")).name to SystemClock.elapsedRealtimeNanos()
     }
     fun photoFailed(reason: String) = synchronized(guard) { mutable.value = mutable.value.copy(photoPending = false, message = "Photo failed · $reason") }
-    fun savePhoto(sessionId: String, requested: Long, image: ImageProxy) = synchronized(guard) {
+    fun savePhoto(sessionId: String, requested: Long, image: ImageProxy) {
+        val returned = SystemClock.elapsedRealtimeNanos()
+        val id = UUID.randomUUID().toString()
+        // Keep large writes off the sensor lock and outside the active archive tree.
+        val temp = File(base, "$id.new")
         try {
-            check(mutable.value.recording && root?.name == sessionId) { "Capture ended before photo arrived" }
             check(image.format == android.graphics.ImageFormat.JPEG) { "Unsupported photo format · ${image.format}" }
-            val dir = root!!; val id = UUID.randomUUID().toString(); val path = "images/$id.jpg"
-            File(dir, "images").mkdirs()
+            val label = synchronized(guard) { currentReadings() }
             val buffer = image.planes[0].buffer
-            File(dir, path).outputStream().buffered().use { out ->
-                val bytes = ByteArray(minOf(buffer.remaining(), 65536))
-                while (buffer.hasRemaining()) { val size = minOf(buffer.remaining(), bytes.size); buffer.get(bytes, 0, size); out.write(bytes, 0, size) }
+            check(buffer.hasRemaining()) { "Empty image" }
+            temp.outputStream().channel.use { out -> while (buffer.hasRemaining()) out.write(buffer) }
+            synchronized(guard) {
+                check(mutable.value.recording && root?.name == sessionId) { "Capture ended before photo arrived" }
+                val dir = checkNotNull(root)
+                val path = "images/$id.jpg"
+                File(dir, "images").mkdirs()
+                check(temp.renameTo(File(dir, path)))
+                val realtime = cameraInfo.optBoolean("timestamp_realtime", false) && image.imageInfo.timestamp > 0
+                val anchor = if (realtime) image.imageInfo.timestamp else requested
+                photos.put(JSONObject().put("id", id).put("path", path).put("request_t_ns", requested)
+                    .put("returned_t_ns", returned).put("camera_t_ns", image.imageInfo.timestamp)
+                    .put("session_time_ns", anchor - mutable.value.startNs)
+                    .put("estimated_utc_ms", manifest.getLong("start_utc_ms") + (anchor - mutable.value.startNs) / 1_000_000)
+                    .put("camera_clock_id", if (realtime) "elapsedRealtimeNanos" else "camera:${cameraInfo.optString("camera_id", "unknown")}")
+                    .put("timestamp_quality", if (realtime) "camera_image_timestamp_realtime" else "camera_clock_not_aligned")
+                    .put("quality", "original_jpeg").put("width", image.width).put("height", image.height)
+                    .put("rotation_degrees", image.imageInfo.rotationDegrees).put("crop_rect", image.cropRect.flattenToString())
+                    .put("camera_metadata_path", "camera.json"))
+                if (manifest.optBoolean("stamp")) {
+                    val photo = photos.getJSONObject(photos.length() - 1)
+                    photo.put("stamp", Stamp.time(photo.getLong("estimated_utc_ms"))).put("readings", label)
+                }
+                SessionFiles.write(File(dir, "photos.json"), photos)
+                mutable.value = mutable.value.copy(photoCount = photos.length(), message = "Photo saved")
             }
-            val realtime = cameraInfo.optBoolean("timestamp_realtime", false) && image.imageInfo.timestamp > 0
-            val anchor = if (realtime) image.imageInfo.timestamp else requested
-            photos.put(JSONObject().put("id", id).put("path", path).put("request_t_ns", requested)
-                .put("returned_t_ns", SystemClock.elapsedRealtimeNanos()).put("camera_t_ns", image.imageInfo.timestamp)
-                .put("session_time_ns", anchor - mutable.value.startNs)
-                .put("estimated_utc_ms", manifest.getLong("start_utc_ms") + (anchor - mutable.value.startNs) / 1_000_000)
-                .put("camera_clock_id", if (realtime) "elapsedRealtimeNanos" else "camera:${cameraInfo.optString("camera_id", "unknown")}")
-                .put("timestamp_quality", if (realtime) "camera_image_timestamp_realtime" else "camera_clock_not_aligned")
-                .put("quality", "original_jpeg").put("width", image.width).put("height", image.height)
-                .put("rotation_degrees", image.imageInfo.rotationDegrees).put("crop_rect", image.cropRect.flattenToString())
-                .put("camera_metadata_path", "camera.json"))
-            if (manifest.optBoolean("stamp")) {
-                val photo = photos.getJSONObject(photos.length() - 1)
-                photo.put("stamp", Stamp.time(photo.getLong("estimated_utc_ms"))).put("readings", mutable.value.readings)
-            }
-            persist()
-            mutable.value = mutable.value.copy(photoCount = photos.length(), message = "Photo saved")
         } catch (e: Exception) { message("Could not save photo · ${e.message}") }
-        finally { image.close(); mutable.value = mutable.value.copy(photoPending = false) }
+        finally {
+            temp.delete()
+            image.close()
+            synchronized(guard) {
+                if (mutable.value.sessionId == sessionId) mutable.value = mutable.value.copy(photoPending = false)
+            }
+        }
     }
 
     suspend fun finish(interrupted: Boolean = false) = withContext(Dispatchers.IO) { finishInternal(interrupted, if (interrupted) "App left foreground" else "User stopped") }
@@ -353,7 +372,8 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
                 .put("mean_hz", if (v.last > v.first) (v.count - 1) * 1e9 / (v.last - v.first) else JSONObject.NULL)) }
             manifest.put("end_boot_ns", SystemClock.elapsedRealtimeNanos()).put("sensor_summary", summary).put("status", if (failed) "interrupted" else "complete").put("stop_reason", reason)
                 .put("finished_at", Instant.now().toString())
-            persist(); mutable.value = mutable.value.copy(sampleCount = stats.values.sumOf { it.count }, message = if (failed) "Interrupted · $reason" else "Saved on device")
+            SessionFiles.write(File(checkNotNull(root), "manifest.json"), manifest)
+            mutable.value = mutable.value.copy(sampleCount = stats.values.sumOf { it.count }, message = if (failed) "Interrupted · $reason" else "Saved on device")
             val dir = checkNotNull(root)
             val session = SessionSummary(dir.name, manifest.getString("site_name"), manifest.getString("status"),
                 manifest.getLong("start_utc_ms"))

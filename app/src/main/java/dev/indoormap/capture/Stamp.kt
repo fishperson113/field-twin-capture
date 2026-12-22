@@ -59,9 +59,9 @@ internal object Stamp {
             val options = BitmapFactory.Options().apply {
                 inMutable = true
                 val pixels = p.getLong("width") * p.getLong("height")
-                val limit = minOf(12_500_000L, Runtime.getRuntime().maxMemory() / 12)
-                while (pixels / inSampleSize.coerceAtLeast(1) / inSampleSize.coerceAtLeast(1) > limit)
-                    inSampleSize = inSampleSize.coerceAtLeast(1) * 2
+                val limit = minOf(16_800_000L, Runtime.getRuntime().maxMemory() / 10)
+                inSampleSize = 1
+                while (pixels / inSampleSize / inSampleSize > limit) inSampleSize *= 2
             }
             val bitmap = checkNotNull(BitmapFactory.decodeFile(source.path, options))
             val temp = File(source.path + ".new")

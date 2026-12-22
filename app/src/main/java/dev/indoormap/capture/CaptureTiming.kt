@@ -5,7 +5,6 @@ import android.media.MediaFormat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.Locale
 import kotlin.math.abs
 
 /** Offset from MP4 PTS zero to the sensor clock. No wall time enters this calculation. */
@@ -126,6 +125,12 @@ object CaptureTiming {
         "pressure" to listOf("Pressure (hPa)")
     )
 
+    internal fun seconds(ns: Long): String {
+        val fraction = abs(ns % 1_000_000_000L).toString().padStart(9, '0')
+        val sign = if (ns < 0L) "-" else ""
+        return "$sign${abs(ns / 1_000_000_000L)}.$fraction"
+    }
+
     fun export(root: File, manifest: JSONObject): JSONObject {
         val startNs = manifest.getLong("start_boot_ns")
         var alignment = Alignment(startNs, "session_start")
@@ -183,7 +188,7 @@ object CaptureTiming {
                 val bootNs = row.getLong("t_ns")
                 val values = row.getJSONArray("values")
                 val fields = headings.indices.joinToString(",") { if (it < values.length()) values.getDouble(it).toString() else "" }
-                val t = String.format(Locale.US, "%.9f", (bootNs - alignment.originNs) / 1e9)
+                val t = seconds(bootNs - alignment.originNs)
                 out.write("$t,$fields,$bootNs,${row.optInt("accuracy")}\n")
             }
         } finally { streams.values.forEach { it.close() } }
