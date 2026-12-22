@@ -1,0 +1,50 @@
+name: Build iOS
+on:
+  push:
+    paths: ['ios/**', 'pipeline/**', '.github/workflows/build-ios.yml']
+  pull_request:
+    paths: ['ios/**', 'pipeline/**', '.github/workflows/build-ios.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate Xcode project
+        run: |
+          xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+          cd ios && xcodegen generate
+      - name: Build iPhone and Simulator
+        run: |
+          set -euo pipefail
+          build() {
+            xcodebuild -quiet -project ios/FieldTwin.xcodeproj -scheme FieldTwin -configuration Release \
+              -derivedDataPath "$PWD/ios/DerivedData" -destination "$1" CODE_SIGNING_ALLOWED=NO build
+          }
+          build 'generic/platform=iOS'
+          mkdir -p dist/Payload
+          cp -R ios/DerivedData/Build/Products/Release-iphoneos/FieldTwin.app dist/Payload/
+          lipo -verify_arch arm64 dist/Payload/FieldTwin.app/FieldTwin
+          (cd dist && ditto -c -k --keepParent Payload Field-Twin-Capture-iOS-unsigned.ipa)
+          build 'generic/platform=iOS Simulator'
+      - name: Exercise capture, ZIP previews and shared validator
+        run: bash ios/Tests/simulator.sh ios/DerivedData/Build/Products/Release-iphonesimulator/FieldTwin.app dist/verification
+      - name: Package simulator app
+        run: ditto -c -k --keepParent ios/DerivedData/Build/Products/Release-iphonesimulator/FieldTwin.app dist/FieldTwin-Simulator.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Field-Twin-iOS
+          path: |
+            dist/*.ipa
+            dist/*.zip
+            dist/verification/
+          if-no-files-found: error
+          retention-days: 14

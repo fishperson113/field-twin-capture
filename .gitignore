@@ -19,3 +19,11 @@ drafts/
 !.env.example
 *.jks
 *.keystore
+# Generated iOS builds and local signing files
+ios/*.xcodeproj/
+ios/DerivedData/
+*.ipa
+*.p12
+*.mobileprovision
+.DS_Store
+ios/Info.plist

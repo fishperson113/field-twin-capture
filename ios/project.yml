@@ -1,0 +1,51 @@
+name: FieldTwin
+options:
+  deploymentTarget:
+    iOS: "16.0"
+packages:
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation.git
+    revision: e7048f0569f0ba37df26f8357f560b9d25e9a284
+targets:
+  FieldTwin:
+    type: application
+    platform: iOS
+    sources: [Capture]
+    dependencies:
+      - package: ZIPFoundation
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.indoormap.capture
+        PRODUCT_NAME: FieldTwin
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        SUPPORTS_MACCATALYST: NO
+        CURRENT_PROJECT_VERSION: 1
+        MARKETING_VERSION: "0.3.0"
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Field Twin Capture
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundlePackageType: APPL
+        LSRequiresIPhoneOS: true
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIStatusBarHidden: true
+        NSCameraUsageDescription: Record photos and videos for indoor mapping.
+        NSMicrophoneUsageDescription: Include optional sound and spoken notes in walkthrough videos.
+        NSMotionUsageDescription: Save motion and pressure samples with your captures for map reconstruction.
+schemes:
+  FieldTwin:
+    build:
+      targets:
+        FieldTwin: all
+    run:
+      config: Debug
+    archive:
+      config: Release
