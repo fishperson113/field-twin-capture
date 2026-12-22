@@ -33,13 +33,35 @@ def evidence_path(root, relative):
 def validate(root):
     root = Path(root).resolve()
     manifest = load(root / 'manifest.json')
-    if manifest.get('schema_version') not in ('1.0', '1.1') or manifest.get('clock') != 'elapsedRealtimeNanos':
+    if manifest.get('schema_version') not in ('1.0', '1.1', '1.2') or manifest.get('clock') != 'elapsedRealtimeNanos':
         raise ValueError('Unsupported schema or clock')
     for key in ('session_id', 'device', 'coordinate_frame', 'synthetic'):
         if key not in manifest:
             raise ValueError(f'Missing manifest field: {key}')
+    if manifest['schema_version'] == '1.2':
+        sync = load(evidence_path(root, 'sync.json'))
+        if (sync.get('schema') != 'field-twin-time/1'
+                or sync.get('clock') != manifest['clock']
+                or type(sync.get('origin_boot_ns')) is not int
+                or sync['origin_boot_ns'] < 0
+                or sync.get('start_boot_ns') != manifest.get('start_boot_ns')
+                or sync.get('alignment') not in ('session_start','callback_estimate','camera_pts_candidate')):
+            raise ValueError('Invalid capture clock')
+        for path in sync['sensor_files']:
+            evidence_path(root, path)
+        if 'video_path' in sync:
+            if sync['video_path'] != 'video.mp4' or 'video' not in sync['tracks']:
+                raise ValueError('Invalid video timing reference')
+            evidence_path(root, sync['video_path'])
+            evidence_path(root, 'video.json')
+            for track in sync['tracks'].values():
+                evidence_path(root, track['table'])
+                if track['last_pts_us'] < track['first_pts_us'] or track['samples'] < 1:
+                    raise ValueError('Invalid media range')
+        elif manifest.get('mode') == 'video' and not sync.get('warnings'):
+            raise ValueError('Missing video timing and warning')
     previous, counts = {}, {}
-    units = {'accelerometer': 3, 'gyroscope': 3, 'magnetometer': 3, 'rotation_vector': None}
+    units = {'accelerometer': 3, 'gyroscope': 3, 'magnetometer': 3, 'rotation_vector': None, 'pressure': 1}
     with (root / 'imu.jsonl').open(encoding='utf-8') as stream:
         for line_number, line in enumerate(stream, 1):
             row = json.loads(line)
@@ -130,7 +152,12 @@ def prepare_agent(session, destination):
     photos = load(root / 'photos.json')
     paths = {Path(name) for name in ('manifest.json', 'imu.jsonl', 'landmarks.json', 'photos.json', 'loop_closures.json')}
     paths.update(Path(photo['path']) for photo in photos)
-    for metadata in ('camera.json', 'audio.json'):
+    if manifest['schema_version'] == '1.2':
+        sync = load(root / 'sync.json')
+        paths.add(Path('sync.json'))
+        paths.update(Path(p) for p in sync['sensor_files'])
+        paths.update(Path(t['table']) for t in sync.get('tracks', {}).values())
+    for metadata in ('camera.json', 'audio.json', 'video.mp4', 'video.json', 'camera-clock.csv', 'recorder-clock.csv'):
         if (root / metadata).exists(): paths.add(Path(metadata))
     if (root / 'audio.json').exists():
         for track in load(root / 'audio.json'):
@@ -153,7 +180,9 @@ def prepare_agent(session, destination):
     warnings = ['No calibrated camera poses or camera intrinsics are included in session v1.',
                 'Metric scale and floor geometry have not been established; do not claim a metric 3D map.']
     if summary['synthetic']: warnings.append('Synthetic fixture: unsuitable for real-world accuracy evaluation.')
-    if not photos: warnings.append('No images: image-based reconstruction is blocked.')
+    if manifest['schema_version'] == '1.2':
+        warnings.extend(sync['warnings'])
+    if not photos and Path('video.mp4') not in paths: warnings.append('No images: image-based reconstruction is blocked.')
     if any(photo.get('quality') == 'thumbnail' for photo in photos): warnings.append('Thumbnail images require full-resolution recapture.')
     if 'accelerometer' not in stats or 'gyroscope' not in stats: warnings.append('Missing accelerometer or gyroscope: baseline inertial odometry is blocked.')
     destination.mkdir(parents=True, exist_ok=False)
@@ -177,10 +206,13 @@ def prepare_agent(session, destination):
     image_paths = {photo['path'] for photo in photos}
     audio_paths = {track['path'] for track in load(root / 'audio.json')} if (root / 'audio.json').exists() else set()
     for asset in assets:
-        modality = 'imu' if asset['id'] == 'imu.jsonl' else 'image' if asset['id'] in image_paths else 'audio' if asset['id'] in audio_paths else 'metadata'
+        modality = ('video' if asset['id'] == 'video.mp4'
+                    else 'imu' if asset['id'] == 'imu.jsonl' or asset['id'].startswith('sensors/')
+                    else 'image' if asset['id'] in image_paths
+                    else 'audio' if asset['id'] in audio_paths else 'metadata')
         graph['nodes'].append({'id': asset['id'], 'kind': 'raw_asset', 'modality': modality,
                                'asset_id': asset['id'], 'path': asset['path'], 'provenance': provenance,
-                               'clock_id': manifest['clock'] if modality in ('imu', 'audio') else None,
+                               'clock_id': manifest['clock'] if modality in ('imu', 'audio') else 'mp4_pts_us' if modality == 'video' else None,
                                'frame_id': manifest['coordinate_frame'] if modality == 'imu' else None})
         graph['edges'].append({'from': asset['id'], 'to': session_node_id, 'relation': 'recorded_in',
                                'status': 'validated', 'provenance': {'source': 'session_manifest'}})

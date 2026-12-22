@@ -1,3 +1,5 @@
+> Current Android capture uses [session 1.2](camera-timeline.md). The following notes cover earlier formats.
+
 # Session v1
 
 Legacy v1.0 fixture is described below. Current phone POC exports v1.1, documented in `poc-capture.md`: original CameraX JPEG + clock metadata, optional PCM audio + BOOTTIME anchors, persisted session status and export inventory/graph. Validator supports both versions. The thumbnail camera intent below refers only to the archived Java draft, not the current Kotlin recorder.

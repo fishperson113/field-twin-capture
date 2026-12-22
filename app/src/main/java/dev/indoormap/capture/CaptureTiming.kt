@@ -44,6 +44,32 @@ object CaptureTiming {
         return if (ambiguous) fallback else best
     }
 
+    // Recheck the inferred shift throughout a long take without retaining the
+    // entire camera trace. A missing or drifting clock must downgrade the fit.
+    fun checkCoverage(frames: File, camera: File, originNs: Long): Pair<Long, Long> {
+        var tested = 0L
+        var matched = 0L
+        camera.bufferedReader().use { input ->
+            input.readLine()
+            fun next(): Long? = input.readLine()?.substringBefore(',')?.toLongOrNull()
+            var sample = next()
+            frames.bufferedReader().use { media ->
+                media.readLine()
+                while (true) {
+                    val line = media.readLine() ?: break
+                    val pts = line.substringAfter(',').substringBefore(',').toLong()
+                    val expected = originNs + pts * 1000
+                    if (tested == 0L || line.substringBefore(',').toLong() % 30L == 0L) {
+                        tested++
+                        while ((sample ?: Long.MAX_VALUE) < expected - TOLERANCE) sample = next()
+                        if (sample?.let { abs(it - expected) <= TOLERANCE } == true) matched++
+                    }
+                }
+            }
+        }
+        return matched to tested
+    }
+
     private fun inspectVideo(root: File, video: JSONObject, realtime: Boolean): Pair<JSONObject, Alignment> {
         val extractor = MediaExtractor()
         try {
@@ -62,12 +88,12 @@ object CaptureTiming {
                 var last = Long.MIN_VALUE
                 var count = 0L
                 File(root, path).bufferedWriter().use { out ->
-                    out.write("sample,pts_us,keyframe\n")
+                    out.write("sample,pts_us,keyframe,Time (s)\n")
                     while (extractor.sampleTrackIndex >= 0) {
                         val t = extractor.sampleTime
                         first = minOf(first, t); last = maxOf(last, t)
                         if (name == "video" && pts.size < 90) pts.add(t)
-                        out.write("$count,$t,${extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC}\n")
+                        out.write("$count,$t,${extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC},${t / 1e6}\n")
                         count++
                         if (!extractor.advance()) break
                     }
@@ -77,11 +103,18 @@ object CaptureTiming {
                     .put("samples", count).put("first_pts_us", first).put("last_pts_us", last).put("table", path))
             }
             check(tracks.has("video")) { "No video samples" }
-            val exposures = File(root, "camera-clock.csv").useLines { lines ->
+            val log = File(root, "camera-clock.csv")
+            val exposures = if (!log.isFile) emptyList() else log.useLines { lines ->
                 lines.drop(1).take(600).mapNotNull { it.substringBefore(',').toLongOrNull() }.toList()
             }
             val estimate = video.optLong("estimated_origin_ns", video.getLong("requested_ns"))
-            return tracks to align(pts, exposures, realtime, estimate)
+            val alignment = align(pts, exposures, realtime, estimate)
+            if (alignment.quality == "camera_pts_candidate") {
+                val (matched, tested) = checkCoverage(File(root, "frames.csv"), log, alignment.originNs)
+                tracks.getJSONObject("video").put("coverage_checked", tested).put("coverage_matched", matched)
+                if (matched < .9 * tested) return tracks to Alignment(estimate, "callback_estimate")
+            }
+            return tracks to alignment
         } finally { extractor.release() }
     }
 
@@ -99,6 +132,7 @@ object CaptureTiming {
         val sync = JSONObject().put("schema", "field-twin-time/1").put("clock", "elapsedRealtimeNanos")
             .put("start_boot_ns", startNs).put("start_utc_ms", manifest.getLong("start_utc_ms"))
         val warnings = JSONArray()
+        if (manifest.optString("status") == "interrupted") warnings.put("Interrupted capture. Check stream coverage")
         if (manifest.optString("mode") == "video") {
             try {
                 val video = SessionFiles.json(File(root, "video.json"))
@@ -107,6 +141,11 @@ object CaptureTiming {
                 alignment = result
                 sync.put("tracks", tracks).put("video_path","video.mp4")
                 if (manifest.optBoolean("audio_requested") && !tracks.has("audio")) warnings.put("No encoded audio track")
+                val events = manifest.optJSONArray("recording_events") ?: JSONArray()
+                if ((0 until events.length()).any { events.getJSONObject(it).optString("type") in
+                    setOf("audio_state_2", "audio_state_3", "audio_state_4", "audio_state_5") }) {
+                    warnings.put("Audio silenced or interrupted. Check microphone events before ASR")
+                }
                 if (result.quality == "callback_estimate") warnings.put("Exposure alignment unresolved. IMU offset is approximate")
             } catch (e: Exception) {
                 warnings.put("Unreadable or interrupted MP4. No media alignment: ${e.message}")
@@ -115,6 +154,19 @@ object CaptureTiming {
         sync.put("origin_boot_ns", alignment.originNs).put("alignment", alignment.quality)
             .put("matched_samples", alignment.matches).put("mean_residual_ns", alignment.residualNs ?: JSONObject.NULL)
             .put("uncertainty_ns", JSONObject.NULL).put("warnings", warnings)
+        val photosFile = File(root,"photos.json")
+        val photos = if (photosFile.exists()) JSONArray(photosFile.readText()) else JSONArray()
+        val stills = JSONArray()
+        for (i in 0 until photos.length()) {
+            val photo = photos.getJSONObject(i)
+            val sensor = photo.optString("camera_clock_id") == "elapsedRealtimeNanos"
+            val ns = if (sensor) photo.getLong("camera_t_ns") else photo.getLong("request_t_ns")
+            stills.put(JSONObject().put("path",photo.getString("path"))
+                .put("time_ns",ns - alignment.originNs)
+                .put("source",if (sensor) "sensor_timestamp" else "request_estimate"))
+            if (!sensor && i == 0) warnings.put("Photo timing uses the shutter request on this camera")
+        }
+        sync.put("photos",stills)
         val directory = File(root, "sensors").also { it.mkdirs() }
         val streams = mutableMapOf<String, java.io.BufferedWriter>()
         try {

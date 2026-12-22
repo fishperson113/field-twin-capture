@@ -54,6 +54,14 @@ class CaptureTimingTest {
         }
     }
 
+    @Test fun coverageChecksLaterFramesForDrift() {
+        val frames = temp.newFile()
+        val camera = temp.newFile()
+        frames.writeText("sample,pts_us,keyframe,Time (s)\n0,0,1,0\n30,1000000,1,1\n60,2000000,1,2\n")
+        camera.writeText("camera_ns,callback_boot_ns\n5000000,0\n1005000000,0\n2010000000,0\n")
+        assertEquals(2L to 3L, CaptureTiming.checkCoverage(frames, camera, 5_000_000))
+    }
+
     @Test fun incompleteVideoStillExportsIndependentStreams() {
         val dir = temp.newFolder()
         File(dir,"imu.jsonl").writeText("")

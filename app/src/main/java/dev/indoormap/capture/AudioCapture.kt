@@ -24,11 +24,11 @@ class AudioCapture(private val root: File) {
     @SuppressLint("MissingPermission")
     fun start() {
         val minimum = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        require(minimum > 0) { "Microphone không hỗ trợ PCM 16 kHz" }
+        require(minimum > 0) { "Microphone does not support 16 kHz PCM" }
         val bufferSize = maxOf(minimum * 2, 16384)
         val audio = AudioRecord(MediaRecorder.AudioSource.MIC, 16000, AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT, bufferSize)
-        if (audio.state != AudioRecord.STATE_INITIALIZED) { audio.release(); error("Không khởi tạo được microphone") }
+        if (audio.state != AudioRecord.STATE_INITIALIZED) { audio.release(); error("Microphone unavailable") }
         recorder = audio
         try { audio.startRecording() } catch (e: Exception) { audio.release(); recorder = null; throw e }
         startNs = SystemClock.elapsedRealtimeNanos(); running.set(true)
@@ -64,7 +64,7 @@ class AudioCapture(private val root: File) {
         worker?.join(3000)
         val stillRunning = worker?.isAlive == true
         // Do not export a file while a writer may still own it.
-        check(!stillRunning) { "Audio chưa dừng; thử lưu lại sau" }
+        check(!stillRunning) { "Audio is still stopping. Try again shortly." }
         recorder?.release(); recorder = null; worker = null
         endNs = SystemClock.elapsedRealtimeNanos()
         return JSONObject().put("id", "audio-track").put("path", "audio/track.pcm")

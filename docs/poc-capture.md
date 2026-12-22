@@ -1,3 +1,5 @@
+> Current Android capture uses [session 1.2](camera-timeline.md). The following notes cover earlier formats.
+
 # POC thu dữ liệu trên Android
 
 ## Cách dùng

@@ -41,6 +41,8 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
     private var recording: Recording? = null
     private var video = JSONObject()
     private var cameraClock: BufferedWriter? = null
+    private var statusClock: BufferedWriter? = null
+    private var lastStatusNs = 0L
     private var interruptedReason: String? = null
     private var closing = false
     private var cameraInfo = JSONObject().put("available", false)
@@ -87,14 +89,14 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
 
     suspend fun start(mode: Mode, enableAudio: Boolean, output: Recorder? = null) = withContext(Dispatchers.IO) {
         synchronized(guard) {
-            check(!mutable.value.recording) { "Session đang thu" }
+            check(!mutable.value.recording) { "Capture in progress" }
             check(!closing)
             val created = System.currentTimeMillis()
             val startNs = SystemClock.elapsedRealtimeNanos()
             val site = mode.name.lowercase().replaceFirstChar { it.uppercase() } + " · " +
                 java.text.SimpleDateFormat("MMM d, HH:mm:ss", java.util.Locale.US).format(java.util.Date(created))
             interruptedReason = null
-            check(base.usableSpace > 100L * 1024 * 1024) { "Cần ít nhất 100 MB trống để bắt đầu" }
+            check(base.usableSpace > 100L * 1024 * 1024) { "Free at least 100 MB to start recording" }
             val dir = File(base, UUID.randomUUID().toString()); check(dir.mkdirs())
             root = dir; photos = JSONArray(); landmarks = JSONArray(); closures = JSONArray(); audioTracks = JSONArray(); stats.clear()
             val capabilities = JSONArray()
@@ -111,7 +113,7 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
                 .put("coordinate_frame", "android_device").put("requested_imu_hz", 200).put("status", "recording")
                 .put("capabilities", capabilities).put("sensors", JSONArray(sensorTypes.filterKeys { manager.getDefaultSensor(it) != null }.values.toList()))
                 .put("audio_requested", enableAudio).put("depth", JSONObject().put("status", "not_implemented"))
-                .put("recording_events", JSONArray()).put("warnings", JSONArray().put("POC: no pose estimation, calibration or reconstruction has run")
+                .put("recording_events", JSONArray()).put("warnings", JSONArray().put("No pose estimation, calibration or reconstruction has run")
                     .put("Foreground only: leaving the app stops the session as interrupted"))
             writer = File(dir, "imu.jsonl").bufferedWriter()
             SessionFiles.write(File(dir, "camera.json"), cameraInfo)
@@ -127,7 +129,7 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
                 startVideo(dir, checkNotNull(output), enableAudio)
             } else if (enableAudio) {
                 try { audio = AudioCapture(dir).also { it.start() }; mutable.value = mutable.value.copy(audioRecording = true) }
-                catch (e: Exception) { audio = null; manifest.getJSONArray("warnings").put("Audio unavailable: ${e.message}"); message("IMU đang thu; audio không khởi tạo được: ${e.message}") }
+                catch (e: Exception) { audio = null; manifest.getJSONArray("warnings").put("Audio unavailable: ${e.message}"); message("Sensors only · audio unavailable · ${e.message}") }
             }
             persist(); updateSessions()
         }
@@ -139,6 +141,10 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
         var pending = output.prepareRecording(app, file)
         if (audioEnabled) pending = pending.withAudioEnabled()
         cameraClock = File(dir,"camera-clock.csv").bufferedWriter().apply { write("camera_ns,callback_boot_ns\n") }
+        lastStatusNs = 0
+        statusClock = File(dir,"recorder-clock.csv").bufferedWriter().apply {
+            write("callback_boot_ns,recorded_duration_ns,audio_state\n")
+        }
         video = JSONObject().put("path", "video.mp4").put("requested_ns", SystemClock.elapsedRealtimeNanos())
             .put("status", "pending").put("audio_requested", audioEnabled)
         SessionFiles.write(File(dir,"video.json"),video)
@@ -150,6 +156,12 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
                 val stats = event.recordingStats
                 val duration = stats.recordedDurationNanos
                 val mic = stats.audioStats.audioState
+                if (duration - lastStatusNs >= 500_000_000 || event !is VideoRecordEvent.Status) {
+                    lastStatusNs = duration
+                    runCatching { statusClock?.write("$now,$duration,$mic\n") }.onFailure {
+                        interruptedReason = "Recorder timestamp log failed"
+                    }
+                }
                 if (duration > 0) {
                     val estimate = now - duration
                     if (estimate < video.optLong("estimated_origin_ns",Long.MAX_VALUE))
@@ -161,7 +173,9 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
                 }
                 if (event is VideoRecordEvent.Start) {
                     video.put("started_callback_ns", now).put("status", "recording")
-                    SessionFiles.write(File(dir,"video.json"),video)
+                    runCatching { SessionFiles.write(File(dir,"video.json"),video) }.onFailure {
+                        interruptedReason = "Video metadata failed"
+                    }
                 }
                 if (duration - mutable.value.videoNs >= 200_000_000 || event is VideoRecordEvent.Start) {
                     mutable.value = mutable.value.copy(videoNs = duration, audioRecording = mic == AudioStats.AUDIO_STATE_ACTIVE)
@@ -213,34 +227,34 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
             record.last = e.timestamp; record.count++
             val now = SystemClock.elapsedRealtime()
             if (now - lastFlush >= 1000) {
-                writer?.flush(); cameraClock?.flush(); lastFlush = now
+                writer?.flush(); cameraClock?.flush(); statusClock?.flush(); lastFlush = now
                 mutable.value = mutable.value.copy(sampleCount = stats.values.sumOf { it.count })
-                if (base.usableSpace < 20L * 1024 * 1024) handler.post { emergencyStop("Dung lượng còn dưới 20 MB") }
+                if (base.usableSpace < 20L * 1024 * 1024) handler.post { emergencyStop("Less than 20 MB remaining") }
             }
-        } catch (error: Exception) { handler.post { emergencyStop("Không ghi được IMU: ${error.message}") } }
+        } catch (error: Exception) { handler.post { emergencyStop("Sensor write failed · ${error.message}") } }
         Unit
     }
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) { }
 
     private fun emergencyStop(reason: String) {
         // Separate from the callback so unregister/close can complete normally.
-        runCatching { finishInternal(true, reason) }.onFailure { message("Lỗi dừng: ${it.message}") }
+        runCatching { finishInternal(true, reason) }.onFailure { message("Could not stop · ${it.message}") }
     }
 
     suspend fun landmark(label: String, revisit: Boolean) = withContext(Dispatchers.IO) {
         synchronized(guard) {
-            check(mutable.value.recording); require(label.isNotBlank()) { "Nhập tên mốc" }
+            check(mutable.value.recording); require(label.isNotBlank()) { "Enter a label" }
             val t = SystemClock.elapsedRealtimeNanos()
             if (revisit) {
                 val found = (0 until landmarks.length()).map { landmarks.getJSONObject(it) }.lastOrNull { it.getString("label") == label.trim() }
-                    ?: error("Chưa có mốc trùng tên; thêm mốc trước")
+                    ?: error("Mark this label before revisiting it")
                 closures.put(JSONObject().put("landmark_id", found.getString("id")).put("t_ns", t).put("source", "manual"))
             } else {
                 landmarks.put(JSONObject().put("id", UUID.randomUUID().toString()).put("label", label.trim()).put("t_ns", t)
                     .put("related_photo_id", if (photos.length() > 0) photos.getJSONObject(photos.length()-1).getString("id") else JSONObject.NULL)
                     .put("association", "last_photo_reference_not_spatial_confirmation"))
             }
-            persist(); mutable.value = mutable.value.copy(landmarkCount = landmarks.length(), message = if (revisit) "Đã ghi quay lại mốc" else "Đã lưu mốc")
+            persist(); mutable.value = mutable.value.copy(landmarkCount = landmarks.length(), message = if (revisit) "Revisit saved" else "Marker saved")
         }
     }
 
@@ -249,11 +263,11 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
         mutable.value = mutable.value.copy(photoPending = true)
         (root ?: error("No session")).name to SystemClock.elapsedRealtimeNanos()
     }
-    fun photoFailed(reason: String) = synchronized(guard) { mutable.value = mutable.value.copy(photoPending = false, message = "Chụp ảnh lỗi: $reason") }
+    fun photoFailed(reason: String) = synchronized(guard) { mutable.value = mutable.value.copy(photoPending = false, message = "Photo failed · $reason") }
     fun savePhoto(sessionId: String, requested: Long, image: ImageProxy) = synchronized(guard) {
         try {
-            check(mutable.value.recording && root?.name == sessionId) { "Session đã dừng; ảnh chưa được thêm" }
-            check(image.format == android.graphics.ImageFormat.JPEG) { "Camera không trả JPEG: ${image.format}" }
+            check(mutable.value.recording && root?.name == sessionId) { "Capture ended before photo arrived" }
+            check(image.format == android.graphics.ImageFormat.JPEG) { "Unsupported photo format · ${image.format}" }
             val dir = root!!; val id = UUID.randomUUID().toString(); val path = "images/$id.jpg"
             File(dir, "images").mkdirs()
             val buffer = image.planes[0].buffer
@@ -272,8 +286,8 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
                 .put("quality", "original_jpeg").put("width", image.width).put("height", image.height)
                 .put("rotation_degrees", image.imageInfo.rotationDegrees).put("crop_rect", image.cropRect.flattenToString())
                 .put("camera_metadata_path", "camera.json"))
-            persist(); mutable.value = mutable.value.copy(photoCount = photos.length(), message = "Đã lưu ảnh gốc")
-        } catch (e: Exception) { message("Không lưu được ảnh: ${e.message}") }
+            persist(); mutable.value = mutable.value.copy(photoCount = photos.length(), message = "Photo saved")
+        } catch (e: Exception) { message("Could not save photo · ${e.message}") }
         finally { image.close(); mutable.value = mutable.value.copy(photoPending = false) }
     }
 
@@ -299,13 +313,15 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
             audio = null
             try { cameraClock?.close() } catch (_: Exception) { failed = true; manifest.getJSONArray("warnings").put("Incomplete camera clock") }
             cameraClock = null
+            try { statusClock?.close() } catch (_: Exception) { failed = true; manifest.getJSONArray("warnings").put("Incomplete recorder clock") }
+            statusClock = null
             try { writer?.flush(); writer?.close() } catch (e: Exception) { failed = true; manifest.getJSONArray("warnings").put("IMU close failed: ${e.message}") }
             writer = null; event(if (failed) "interrupted" else "stop")
             val summary = JSONObject()
             stats.forEach { (name, v) -> summary.put(name, JSONObject().put("count", v.count).put("first_t_ns", v.first).put("last_t_ns", v.last)
                 .put("max_gap_ns", v.maxGap).put("nonmonotonic_discarded", v.nonMonotonic)
                 .put("mean_hz", if (v.last > v.first) (v.count - 1) * 1e9 / (v.last - v.first) else JSONObject.NULL)) }
-            manifest.put("sensor_summary", summary).put("status", if (failed) "interrupted" else "complete").put("stop_reason", reason)
+            manifest.put("end_boot_ns", SystemClock.elapsedRealtimeNanos()).put("sensor_summary", summary).put("status", if (failed) "interrupted" else "complete").put("stop_reason", reason)
                 .put("finished_at", Instant.now().toString())
             persist(); mutable.value = mutable.value.copy(sampleCount = stats.values.sumOf { it.count }, message = if (failed) "Interrupted · $reason" else "Saved on device")
             updateSessions()
@@ -317,7 +333,14 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
             check(!mutable.value.recording) { "Stop recording before export" }
             require(id.matches(Regex("[a-fA-F0-9-]{36}"))) { "Invalid session ID" }
             val dir = File(base, id); check(dir.isDirectory)
-            File(app.cacheDir, "$id.zip").also { SessionFiles.export(dir, it) }
+            val temp = File(app.cacheDir, "$id.zip")
+            try {
+                SessionFiles.export(dir, temp)
+                temp
+            } catch (error: Exception) {
+                temp.delete()
+                throw error
+            }
         }
     }
 

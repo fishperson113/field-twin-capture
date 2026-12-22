@@ -25,12 +25,13 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
     private val photos = Executors.newSingleThreadExecutor()
     val landmarkName = MutableStateFlow("")
     private var pendingExport: File? = null
+    private var exportNote = ""
     init { viewModelScope.launch { recorder.refresh() } }
     private fun task(action: suspend () -> Unit) {
         if (mutableBusy.value) return
         mutableBusy.value = true
         viewModelScope.launch {
-            try { action() } catch (e: Exception) { recorder.message("Lỗi: ${e.message}") }
+            try { action() } catch (e: Exception) { recorder.message("Error · ${e.message}") }
             finally { mutableBusy.value = false }
         }
     }
@@ -44,7 +45,7 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
     fun landmark(revisit: Boolean) = task { recorder.landmark(landmarkName.value, revisit) }
     fun finish() = task { recorder.finish() }
     fun leaveForeground() {
-        viewModelScope.launch { runCatching { recorder.finish(true) }.onFailure { recorder.message("Dừng phiên lỗi: ${it.message}") } }
+        viewModelScope.launch { runCatching { recorder.finish(true) }.onFailure { recorder.message("Could not stop capture · ${it.message}") } }
     }
     fun cameraInfo(info: JSONObject) { recorder.setCameraInfo(info) }
     fun message(text: String) { recorder.message(text) }
@@ -73,20 +74,27 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
     }
     fun prepareExport(id: String, ready: (String) -> Unit) = task {
         pendingExport = recorder.export(id)
+        exportNote = withContext(Dispatchers.IO) {
+            val sync = File(getApplication<Application>().filesDir, "sessions/$id/sync.json")
+            if (!sync.isFile) "" else {
+                val report = SessionFiles.json(sync)
+                if (report.getJSONArray("warnings").length() > 0) " · Check sync.json warnings" else ""
+            }
+        }
         ready("field-twin-$id.zip")
     }
     fun writeExport(uri: Uri?) {
         val file = pendingExport ?: return
         pendingExport = null
-        if (uri == null) { file.delete(); recorder.message("Đã hủy xuất; session vẫn lưu trên máy"); return }
+        if (uri == null) { file.delete(); recorder.message("Export cancelled · original kept on device"); return }
         task {
             withContext(Dispatchers.IO) {
                 try {
-                    val out = getApplication<Application>().contentResolver.openOutputStream(uri) ?: error("Không mở được đích xuất")
+                    val out = getApplication<Application>().contentResolver.openOutputStream(uri) ?: error("Could not open the destination")
                     out.use { output -> file.inputStream().use { it.copyTo(output) } }
                 } finally { file.delete() } // Only the generated cache ZIP; original session remains intact.
             }
-            recorder.message("Đã xuất ZIP; session gốc vẫn lưu trên máy.")
+            recorder.message("ZIP saved$exportNote")
         }
     }
     override fun onCleared() { recorder.close(); photos.shutdown() }
