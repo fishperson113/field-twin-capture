@@ -28,7 +28,8 @@ for archive in archives:
         assert len(sync["photos"]) == 1
         assert z.read(sync["photos"][0]["path"]).startswith(b"\xff\xd8")
         if mode == "video":
-            assert sync["tracks"]["video"]["samples"] == 60
+            print(sync["tracks"], manifest["warnings"], flush=True)
+            assert sync["tracks"]["video"]["samples"] == 60, sync["tracks"]["video"]
             assert sync["tracks"]["audio"]["samples"] > 0
             assert result["landmarks"] == 1 and len(json.loads(z.read("loop_closures.json"))) == 1
             assert abs(sync["photos"][0]["time_ns"] - 400_000_000) < 2000

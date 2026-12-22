@@ -17,6 +17,11 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: '1'
     steps:
       - uses: actions/checkout@v4
+      - name: Generate Xcode project
+        run: |
+          xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+          cd ios && xcodegen generate
       - name: Start an available iPhone Simulator
         run: |
           udid=$(xcrun simctl list devices available -j | python3 -c '
@@ -25,11 +30,6 @@ jobs:
           print(next(d["udid"] for r in sorted(rows) if ".iOS-" in r for d in rows[r] if d["name"].startswith("iPhone")))')
           echo "SIMULATOR_ID=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
-      - name: Generate Xcode project
-        run: |
-          xcodebuild -version
-          command -v xcodegen || brew install xcodegen
-          cd ios && xcodegen generate
       - name: Build iPhone and Simulator
         run: |
           set -euo pipefail
@@ -46,10 +46,15 @@ jobs:
       - name: Exercise capture, ZIP previews and shared validator
         timeout-minutes: 8
         run: bash ios/Tests/simulator.sh ios/DerivedData/Build/Products/Release-iphonesimulator/FieldTwin.app dist/verification
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: Simulator-diagnostics
+          path: dist/verification/
+          retention-days: 3
       - name: Collect simulator diagnostics
         if: failure()
         run: |
-          cat "$RUNNER_TEMP/field.err" || true
           find "$HOME/Library/Logs/DiagnosticReports" -name 'FieldTwin*.ips' -exec head -c 5000 {} \;
       - name: Package simulator app
         run: ditto -c -k --keepParent ios/DerivedData/Build/Products/Release-iphonesimulator/FieldTwin.app dist/FieldTwin-Simulator.zip

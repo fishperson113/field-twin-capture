@@ -7,6 +7,7 @@ final class Media {
     static let context = CIContext(options: [.cacheIntermediates:false])
     private let capture: Evidence
     private let writer: AVAssetWriter?
+    private let realtime: Bool
     private var video: AVAssetWriterInput?
     private var audio: AVAssetWriterInput?
     private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
@@ -21,6 +22,7 @@ final class Media {
 
     init(_ capture: Evidence) throws {
         self.capture = capture
+        realtime = capture.manifest["synthetic"] as? Bool != true
         writer = capture.video ? try AVAssetWriter(outputURL:capture.path("video.mp4"), fileType:.mp4) : nil
     }
 
@@ -54,7 +56,7 @@ final class Media {
         let input = AVAssetWriterInput(mediaType:.video, outputSettings:[
             AVVideoCodecKey:AVVideoCodecType.h264, AVVideoWidthKey:width, AVVideoHeightKey:height,
             AVVideoCompressionPropertiesKey:[AVVideoAllowFrameReorderingKey:false]])
-        input.expectsMediaDataInRealTime = true
+        input.expectsMediaDataInRealTime = realtime
         guard writer.canAdd(input) else { throw CaptureError("H.264 recording unavailable") }
         writer.add(input)
         video = input
@@ -65,12 +67,25 @@ final class Media {
         if capture.audio {
             let mic = AVAssetWriterInput(mediaType:.audio, outputSettings:[AVFormatIDKey:kAudioFormatMPEG4AAC,
                 AVSampleRateKey:44100, AVNumberOfChannelsKey:1, AVEncoderBitRateKey:96000])
-            mic.expectsMediaDataInRealTime = true
+            mic.expectsMediaDataInRealTime = realtime
             if writer.canAdd(mic) { writer.add(mic); audio = mic }
             else { capture.warnings.append("AAC unavailable") }
         }
         guard writer.startWriting() else { throw writer.error ?? CaptureError("Cannot start recording") }
         writer.startSession(atSourceTime:.zero)
+    }
+
+    private func ready(_ input: AVAssetWriterInput) throws -> Bool {
+        if realtime || input.isReadyForMoreMediaData { return input.isReadyForMoreMediaData }
+        // A synthetic source can pause its clock. Never block a live camera callback.
+        let deadline = bootNS() + 5_000_000_000
+        while !input.isReadyForMoreMediaData {
+            guard writer?.status == .writing, bootNS() < deadline else {
+                throw writer?.error ?? CaptureError("Encoder timed out waiting for \(input.mediaType.rawValue)")
+            }
+            Thread.sleep(forTimeInterval:0.002)
+        }
+        return true
     }
 
     func frame(_ pixel: CVPixelBuffer, at time: Int64, snapshot: Int64? = nil) throws {
@@ -80,7 +95,7 @@ final class Media {
         if let writer {
             if video == nil { try configure(width,height) }
             guard writer.status == .writing else { throw writer.error ?? CaptureError("Video interrupted") }
-            if video?.isReadyForMoreMediaData == true, let adaptor {
+            if let video, try ready(video), let adaptor {
                 var buffer = pixel
                 if capture.stamp {
                     var destination: CVPixelBuffer?
@@ -119,7 +134,7 @@ final class Media {
 
     func sound(_ sample: CMSampleBuffer, at time: Int64) throws {
         guard let audio, let origin = capture.origin, time >= origin else { return }
-        guard audio.isReadyForMoreMediaData else { capture.dropped += 1; return }
+        guard try ready(audio) else { capture.dropped += 1; return }
         var timing = CMSampleTimingInfo()
         guard CMSampleBufferGetSampleTimingInfo(sample, at:0, timingInfoOut:&timing) == noErr else {
             throw CaptureError("Missing audio timestamp")
