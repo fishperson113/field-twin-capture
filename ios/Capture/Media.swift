@@ -4,7 +4,12 @@ import CoreImage
 
 // Shared by live capture and the simulator contract test. Input frames are portrait.
 final class Media {
+    #if targetEnvironment(simulator)
+    // Hosted simulators may have no Metal device. Keep the iPhone renderer hardware accelerated.
+    static let context = CIContext(options: [.cacheIntermediates:false, .useSoftwareRenderer:true])
+    #else
     static let context = CIContext(options: [.cacheIntermediates:false])
+    #endif
     private let capture: Evidence
     private let writer: AVAssetWriter?
     private let realtime: Bool
@@ -121,7 +126,10 @@ final class Media {
         if let request = snapshot, time >= request {
             let id = UUID().uuidString.lowercased()
             let path = "images/\(id).jpg"
-            try Self.context.writeJPEGRepresentation(of:image,to:capture.path(path),colorSpace:CGColorSpaceCreateDeviceRGB())
+            guard let jpeg = Self.context.jpegRepresentation(of:image, colorSpace:CGColorSpaceCreateDeviceRGB()) else {
+                throw CaptureError("Cannot encode the camera frame as JPEG")
+            }
+            try jpeg.write(to:capture.path(path), options:.atomic)
             let photo: JSON = ["id":id, "path":path, "request_t_ns":request, "returned_t_ns":max(time,bootNS()),
                 "camera_t_ns":time,"session_time_ns":time-capture.start,"estimated_utc_ms":capture.utc+(time-capture.start)/1_000_000,
                 "camera_clock_id":"elapsedRealtimeNanos","timestamp_quality":"sample_pts_host_clock",

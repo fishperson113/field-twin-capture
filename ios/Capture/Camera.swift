@@ -102,9 +102,11 @@ final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBu
         super.init()
         NotificationCenter.default.addObserver(self,selector:#selector(interrupt),name:AVCaptureSession.wasInterruptedNotification,object:session)
         NotificationCenter.default.addObserver(self,selector:#selector(interrupt),name:AVCaptureSession.runtimeErrorNotification,object:session)
+        // Snapshot previous sessions before a new take can start. A delayed directory
+        // scan could otherwise recover and delete the active take while it saves a photo.
+        let pending = (try? files.contentsOfDirectory(at:staging,includingPropertiesForKeys:nil)) ?? []
         archive.async {
             self.list()
-            let pending = (try? files.contentsOfDirectory(at:staging,includingPropertiesForKeys:nil)) ?? []
             for dir in pending where files.fileExists(atPath:dir.appendingPathComponent("manifest.json").path) {
                 self.publish(dir)
             }
