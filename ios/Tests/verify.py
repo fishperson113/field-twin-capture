@@ -38,6 +38,9 @@ for archive in archives:
                 assert len(rows) == track["samples"] and all(a < b for a, b in zip(pts, pts[1:])), (name, pts)
                 if name == "video":
                     assert all(abs(t - i * 1_000_000 / 30) < 2 for i, t in enumerate(pts)), pts
+                else:
+                    # The final AAC packet must cover the last sample of the two-second tone.
+                    assert pts[0] <= 0 and pts[-1] < 2_000_000 <= pts[-1] + 23_221, pts
             assert result["landmarks"] == 1 and len(json.loads(z.read("loop_closures.json"))) == 1
             assert abs(sync["photos"][0]["time_ns"] - 400_000_000) < 2000
         print(mode, result)

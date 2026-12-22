@@ -18,6 +18,12 @@ enum PackageWriter {
             reader.add(output)
             guard reader.startReading() else { throw CaptureError("Cannot read MP4 timestamps") }
             let log = try Log(dir.appendingPathComponent(table), "sample,pts_us,keyframe,Time (s)\n")
+            // Our writer produces one continuous AAC track. The MP4 edit list
+            // trims encoder priming and may delay the mic. AVAssetReader starts
+            // compressed packet timestamps at the edit boundary on some systems.
+            // Map the first stored packet to movie time, including negative preroll.
+            let edits = track.segments.filter { !$0.isEmpty }
+            var packetOffset = CMTime.zero
             var count = 0, first = Int64.max, last = Int64.min
             while let sample = output.copyNextSampleBuffer() {
                 // AVAssetReader emits empty edit markers and can group many AAC
@@ -29,7 +35,13 @@ enum PackageWriter {
                     var timing = CMSampleTimingInfo()
                     guard CMSampleBufferGetSampleTimingInfo(sample, at:i, timingInfoOut:&timing) == noErr,
                           timing.presentationTimeStamp.isNumeric else { throw CaptureError("Missing packet timestamp") }
-                    let pts = ns(timing.presentationTimeStamp) / 1000
+                    if !video, count == 0, edits.count == 1 {
+                        let edit = edits[0].timeMapping
+                        if edit.source.start.isNumeric && edit.target.start.isNumeric {
+                            packetOffset = (edit.target.start - edit.source.start) - timing.presentationTimeStamp
+                        }
+                    }
+                    let pts = ns(timing.presentationTimeStamp + packetOffset) / 1000
                     let flags = (attachments?.count ?? 0) > i ? attachments?[i] : nil
                     let delta = flags?[kCMSampleAttachmentKey_NotSync as String] as? Bool ?? false
                     try log.add("\(count),\(pts),\(delta ? 0 : 1),\(Double(pts) / 1e6)")

@@ -5,18 +5,20 @@ A capture is one video with optional snapshots or one standalone photo. The app 
 | File | Interpretation |
 | --- | --- |
 | manifest.json | Session ID, mode, UTC and elapsed-realtime anchors, capabilities, events, sensor statistics and completion state |
-| video.mp4 | CameraX recording with an optional burned-in stamp and optional audio track. Both tracks use the media presentation timeline |
+| video.mp4 | CameraX or AVFoundation recording with an optional burned-in stamp and optional audio track. Both tracks use the media presentation timeline |
 | video.json | Recording request, start and finalization callbacks, duration, audio state, estimated media origin and error status |
 | camera.json, camera-clock.csv | Camera timestamp domain, available hardware calibration and capture-result timestamps with callback times. Preview, dropped and still exposures may also appear |
-| recorder-clock.csv | Periodic pairs of elapsed time at callback delivery and recorded duration, plus the CameraX audio state |
-| frames.csv, audio-packets.csv | Encoded sample number, actual PTS in microseconds and keyframe flag from MediaExtractor. An encoded sample index need not equal a decoded image index |
+| recorder-clock.csv | Periodic pairs of elapsed time at callback delivery and recorded duration, plus the recorder audio state |
+| frames.csv, audio-packets.csv | Encoded sample number, actual PTS in microseconds and keyframe flag from MediaExtractor or AVFoundation. An encoded sample index need not equal a decoded image index |
 | photos.json, images/ | JPEGs, stamp text when enabled, orientation, request and callback intervals, camera time, time relative to session start and estimated UTC |
-| imu.jsonl | Raw Android sensor events with integer boot nanoseconds, accuracy and device-axis values |
+| imu.jsonl | Raw device sensor events with integer boot nanoseconds, accuracy and device-axis values |
 | sensors/*.csv | One table per available stream with a phyphox-style Time (s) column, named channels, original boot nanoseconds and accuracy. This is an independent export format |
 | sync.json | Clock mapping, matched samples, timing quality, relative file paths, available tracks and warnings |
 | audio/track.pcm, audio/anchors.jsonl | Legacy sensor-only sessions, when microphone capture succeeds. Mono signed little-endian PCM at 16 kHz with BOOTTIME anchors where available |
 | landmarks.json, loop_closures.json | Manual labels and revisits on the boot clock |
 | index.json, evidence-graph.json | Asset lengths, SHA-256 hashes, modalities and provenance |
+
+On iOS the MP4 edit list can place the first stored AAC packet before time zero to account for encoder priming. Keep negative packet timestamps. The extracted WAV starts at presentation time zero.
 
 ## Platform clocks
 
