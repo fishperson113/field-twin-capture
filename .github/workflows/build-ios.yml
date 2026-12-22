@@ -32,7 +32,7 @@ jobs:
           build 'generic/platform=iOS'
           mkdir -p dist/Payload
           cp -R ios/DerivedData/Build/Products/Release-iphoneos/FieldTwin.app dist/Payload/
-          lipo -verify_arch arm64 dist/Payload/FieldTwin.app/FieldTwin
+          lipo dist/Payload/FieldTwin.app/FieldTwin -verify_arch arm64
           (cd dist && ditto -c -k --keepParent Payload Field-Twin-Capture-iOS-unsigned.ipa)
           build 'generic/platform=iOS Simulator'
       - name: Exercise capture, ZIP previews and shared validator

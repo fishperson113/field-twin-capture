@@ -78,7 +78,7 @@ final class Preview: NSObject, Identifiable, AVAssetResourceLoaderDelegate {
     }
     func thumbnail() async throws -> UIImage? {
         if let photo { return await photo.byPreparingThumbnail(ofSize:CGSize(width:150,height:150)) }
-        guard let asset = player?.currentItem?.asset else { return nil }
+        guard let asset = await player?.currentItem?.asset else { return nil }
         let generator = AVAssetImageGenerator(asset:asset)
         generator.maximumSize = CGSize(width:150,height:150)
         let result = try await generator.image(at:.zero)

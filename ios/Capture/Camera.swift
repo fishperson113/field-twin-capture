@@ -273,7 +273,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBu
     func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let media, let take, buffer.presentationTimeStamp.isNumeric else { return }
         let pts = buffer.presentationTimeStamp
-        let host = session.masterClock.map { CMSyncConvertTime(pts,from:$0,to:CMClockGetHostTimeClock()) } ?? pts
+        let host = session.synchronizationClock.map { CMSyncConvertTime(pts,from:$0,to:CMClockGetHostTimeClock()) } ?? pts
         let t = ns(host) + hostDelta
         do {
             if output === samples { try media.sound(buffer,at:t); return }
