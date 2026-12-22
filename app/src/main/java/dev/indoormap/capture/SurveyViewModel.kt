@@ -2,7 +2,11 @@ package dev.indoormap.capture
 
 import android.app.Application
 import android.net.Uri
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
+import androidx.camera.video.Recorder
+import java.util.concurrent.Executors
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -18,7 +22,7 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
     val state = recorder.state
     private val mutableBusy = MutableStateFlow(false)
     val busy = mutableBusy.asStateFlow()
-    val siteName = MutableStateFlow("")
+    private val photos = Executors.newSingleThreadExecutor()
     val landmarkName = MutableStateFlow("")
     private var pendingExport: File? = null
     init { viewModelScope.launch { recorder.refresh() } }
@@ -30,8 +34,11 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
             finally { mutableBusy.value = false }
         }
     }
-    fun start(audio: Boolean) = task {
-        try { recorder.start(siteName.value, audio) }
+    fun start(mode: Mode, audio: Boolean, video: Recorder?, camera: ImageCapture?) = task {
+        try {
+            recorder.start(mode, audio && mode != Mode.PHOTO, video)
+            if (mode == Mode.PHOTO) photo(checkNotNull(camera))
+        }
         catch (e: Exception) { runCatching { recorder.finish(true) }; throw e }
     }
     fun landmark(revisit: Boolean) = task { recorder.landmark(landmarkName.value, revisit) }
@@ -41,9 +48,29 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
     }
     fun cameraInfo(info: JSONObject) { recorder.setCameraInfo(info) }
     fun message(text: String) { recorder.message(text) }
-    fun beginPhoto() = recorder.beginPhoto()
-    fun savePhoto(session: String, requested: Long, image: ImageProxy) = recorder.savePhoto(session, requested, image)
-    fun photoFailed(message: String) = recorder.photoFailed(message)
+    fun frame(ns: Long) = recorder.frame(ns)
+    fun photo(camera: ImageCapture) {
+        val single = state.value.mode == Mode.PHOTO
+        val (id, requested) = recorder.beginPhoto()
+        fun done() {
+            if (single) viewModelScope.launch { recorder.finish() }
+        }
+        try {
+            camera.takePicture(photos, object : ImageCapture.OnImageCapturedCallback() {
+                override fun onCaptureSuccess(image: ImageProxy) {
+                    recorder.savePhoto(id, requested, image)
+                    done()
+                }
+                override fun onError(exception: ImageCaptureException) {
+                    recorder.photoFailed(exception.message ?: "Camera error")
+                    if (single) viewModelScope.launch { recorder.finish(true) }
+                }
+            })
+        } catch (e: Exception) {
+            recorder.photoFailed(e.message ?: "Camera error")
+            if (single) viewModelScope.launch { recorder.finish(true) }
+        }
+    }
     fun prepareExport(id: String, ready: (String) -> Unit) = task {
         pendingExport = recorder.export(id)
         ready("field-twin-$id.zip")
@@ -62,5 +89,5 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
             recorder.message("Đã xuất ZIP; session gốc vẫn lưu trên máy.")
         }
     }
-    override fun onCleared() { recorder.close() }
+    override fun onCleared() { recorder.close(); photos.shutdown() }
 }
