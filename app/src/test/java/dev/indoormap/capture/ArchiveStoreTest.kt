@@ -25,16 +25,18 @@ import kotlinx.coroutines.withTimeout
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], manifest = Config.NONE)
-class PhoneGalleryTest {
+class ArchiveStoreTest {
     @get:Rule val temp = TemporaryFolder()
 
     private class Store(val destination: File) : ContentProvider() {
         val actions = mutableListOf<String>()
         var fail = false
         override fun onCreate() = true
-        override fun getType(uri: Uri) = "video/mp4"
+        override fun getType(uri: Uri) = "application/zip"
         override fun query(uri: Uri, p: Array<out String>?, s: String?, args: Array<out String>?, order: String?): Cursor? = null
         override fun insert(uri: Uri, values: ContentValues?): Uri {
+            assertEquals("Download/Field Twin/", values!!.getAsString(MediaStore.MediaColumns.RELATIVE_PATH))
+            assertEquals("application/zip", values.getAsString(MediaStore.MediaColumns.MIME_TYPE))
             actions.add("insert " + values!!.getAsInteger("is_pending"))
             return Uri.withAppendedPath(uri,"42")
         }
@@ -50,16 +52,6 @@ class PhoneGalleryTest {
             ParcelFileDescriptor.open(destination,ParcelFileDescriptor.parseMode(mode))
     }
 
-    @Test fun mediaGoesToCameraAlbumWithCaptureTime() {
-        for ((path,mime) in listOf("images/photo.jpg" to "image/jpeg","session/video.mp4" to "video/mp4")) {
-            val values = PhoneGallery.metadata(File(temp.root,path),1234)
-            assertEquals("DCIM/Field Twin/",values.getAsString(MediaStore.MediaColumns.RELATIVE_PATH))
-            assertEquals(1234L,values.getAsLong(MediaStore.Images.Media.DATE_TAKEN).toLong())
-            assertEquals(mime,values.getAsString(MediaStore.MediaColumns.MIME_TYPE))
-            assertEquals(1,values.getAsInteger(MediaStore.MediaColumns.IS_PENDING).toInt())
-        }
-    }
-
     @Test fun galleryReceivesReadOnlyContentUri() {
         val item = GalleryItem(Uri.parse("content://media/external/video/media/42"),"video/mp4")
         val intent = item.viewIntent()
@@ -67,29 +59,6 @@ class PhoneGalleryTest {
         assertEquals(item.uri,intent.data)
         assertEquals(item.mime,intent.type)
         assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION,intent.flags)
-    }
-
-    @Test fun pendingCopiesPublishOnlyAfterWriteAndCleanupOnFailure() {
-        val destination = temp.newFile()
-        val store = Store(destination)
-        val context = RuntimeEnvironment.getApplication()
-        store.attachInfo(context, ProviderInfo().apply { authority = MediaStore.AUTHORITY })
-        ShadowContentResolver.registerProviderInternal(MediaStore.AUTHORITY, store)
-        val gallery = PhoneGallery(context)
-        val input = temp.newFile("video.mp4").apply { writeText("test bytes") }
-        try {
-            val item = gallery.write(input,500,0)
-            assertEquals("video/mp4",item.mime)
-            assertEquals(listOf("insert 1","publish 0"),store.actions)
-            assertEquals("test bytes",destination.readText())
-            store.fail = true
-            assertTrue(runCatching { gallery.write(input,500,0) }.isFailure)
-            assertEquals("delete", store.actions.last())
-            assertEquals("test bytes",input.readText())
-            store.actions.clear()
-            assertTrue(runCatching { gallery.write(temp.newFile("imu.jsonl").apply { writeText("{}") },100,0) }.isFailure)
-            assertTrue(store.actions.isEmpty())
-        } finally { gallery.close() }
     }
 
     @Test fun shareUsesReadOnlyGrantsForEveryZip() {
@@ -114,14 +83,13 @@ class PhoneGalleryTest {
         val store = Store(destination)
         store.attachInfo(app, ProviderInfo().apply { authority = MediaStore.AUTHORITY })
         ShadowContentResolver.registerProviderInternal(MediaStore.AUTHORITY, store)
-        val gallery = PhoneGallery(app)
-        val archives = ArchiveStore(app, gallery)
+        val archives = ArchiveStore(app)
         val dir = temp.newFolder()
         File(dir, "manifest.json").writeText("""{"status":"complete","session_id":"test","warnings":[]}""")
         for (path in listOf("photos.json","audio.json")) File(dir, path).writeText("[]")
         File(dir, "imu.jsonl").writeText("private motion samples")
         val movie = File(dir, "video.mp4").apply { writeText("frame data") }
-        try {
+        run {
             val media = requireNotNull(archives.publish(dir, "my capture.zip").second)
             assertEquals(listOf("insert 1", "publish 0"), store.actions)
             java.util.zip.ZipFile(destination).use { zip ->
@@ -143,7 +111,7 @@ class PhoneGalleryTest {
             assertTrue(runCatching { archives.publish(dir, "failure.zip") }.isFailure)
             assertEquals("delete", store.actions.last())
             assertEquals("frame data", movie.readText())
-        } finally { gallery.close() }
+        }
     }
 
     @Test fun captureSavesBeforeShareAndReusesZip() {
@@ -152,24 +120,23 @@ class PhoneGalleryTest {
         val store = Store(destination)
         store.attachInfo(app, ProviderInfo().apply { authority = MediaStore.AUTHORITY })
         ShadowContentResolver.registerProviderInternal(MediaStore.AUTHORITY, store)
-        val gallery = PhoneGallery(app)
-        val archives = ArchiveStore(app, gallery)
+        val archives = ArchiveStore(app)
         val id = UUID.randomUUID().toString()
         val dir = File(app.filesDir, "sessions/$id").apply { mkdirs() }
         File(dir, "manifest.json").writeText("""{"auto_archive":true,"status":"complete","session_id":"$id","warnings":[]}""")
         for (path in listOf("photos.json","audio.json")) File(dir, path).writeText("[]")
         File(dir, "imu.jsonl").writeText("private motion samples")
         val movie = File(dir, "video.mp4").apply { writeText("frame data") }
-        try {
+        run {
             archives.enqueue(dir)
             runBlocking { withTimeout(5000) { archives.saving.first { id !in it } } }
             assertNull(archives.error.value)
             assertFalse(movie.exists())
-            assertEquals(ArchivePreview.AUTHORITY, gallery.latest.value?.uri?.authority)
+            assertEquals(ArchivePreview.AUTHORITY, runBlocking { archives.preview(id) }.uri.authority)
             assertEquals(listOf("insert 1", "publish 0"), store.actions)
             val intent = runBlocking { archives.share(listOf(id)) }
             assertEquals(Intent.ACTION_SEND, intent.action)
             assertEquals(2, store.actions.size)
-        } finally { gallery.close() }
+        }
     }
 }

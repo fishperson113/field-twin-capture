@@ -9,11 +9,15 @@ import android.os.Environment
 import android.os.Process
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
-import kotlinx.coroutines.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
@@ -32,7 +36,7 @@ internal fun shareIntent(uris: List<Uri>): Intent {
 }
 
 /** Serialize storage work across Activity recreations. Never hold the recorder lock here. */
-class ArchiveStore(private val app: Context, private val gallery: PhoneGallery) {
+class ArchiveStore(private val app: Context) {
     companion object {
         private val io = Executors.newSingleThreadExecutor { job ->
             Thread({
@@ -49,7 +53,7 @@ class ArchiveStore(private val app: Context, private val gallery: PhoneGallery) 
     private fun receipt(id: String) = File(app.filesDir, "receipts/$id.json")
 
     fun enqueue(dir: File) {
-        if (receipt(dir.name).exists()) return
+        if (receipt(dir.name).isFile) return
         synchronized(pending) {
             if (dir.name in pending.value) return
             pending.update { it + dir.name }
@@ -66,6 +70,15 @@ class ArchiveStore(private val app: Context, private val gallery: PhoneGallery) 
             require(id.matches(Regex("[a-fA-F0-9-]{36}")))
             ensure(File(app.filesDir, "sessions/$id"))
         })
+    }
+
+    suspend fun preview(id: String): GalleryItem = withContext(Dispatchers.IO) {
+        require(id.matches(Regex("[a-fA-F0-9-]{36}")))
+        val file = receipt(id)
+        check(file.isFile) { "ZIP not ready" }
+        val info = SessionFiles.json(file)
+        check(info.has("mime")) { "No media preview available" }
+        ArchivePreview.item(id, info.getString("mime"))
     }
 
     private fun ensure(dir: File): Uri {
@@ -91,18 +104,6 @@ class ArchiveStore(private val app: Context, private val gallery: PhoneGallery) 
         if (media != null) value.put("mime", media.mime).put("offset", media.offset).put("size", media.size)
         SessionFiles.write(record, value)
         if (auto) {
-            val preview = media?.let { ArchivePreview.item(dir.name, it.mime) }
-            val copy = manifest.optBoolean("gallery_copy")
-            if (copy) {
-                val photos = JSONArray(File(dir, "photos.json").readText())
-                for (i in 0 until photos.length()) {
-                    val p = photos.getJSONObject(i)
-                    gallery.publish(File(dir, p.getString("path")), p.getLong("estimated_utc_ms"),
-                        p.optInt("rotation_degrees"), preview)
-                }
-                val movie = File(dir, "video.mp4")
-                if (movie.length() > 0) gallery.publish(movie, time, 0, preview)
-            } else if (preview != null) gallery.remember(preview)
             // Only remove this capture's staged payload after publication and a durable receipt.
             dir.listFiles().orEmpty().filter { it.name != "manifest.json" }.forEach { it.deleteRecursively() }
         }
@@ -121,9 +122,12 @@ class ArchiveStore(private val app: Context, private val gallery: PhoneGallery) 
         }
         val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
         try {
-            val media = checkNotNull(resolver.openOutputStream(uri, "w")).use { SessionFiles.writeArchive(dir, it) }
+            val result = checkNotNull(resolver.openOutputStream(uri, "w")).use { SessionFiles.writeArchive(dir, it) }
+            check(resolver.openFileDescriptor(uri, "r")?.use { it.statSize } == result.bytes) {
+                "Incomplete ZIP"
+            }
             check(resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) == 1)
-            return uri to media
+            return uri to result.media
         } catch (e: Exception) {
             runCatching { resolver.delete(uri, null, null) }
             throw e
@@ -138,9 +142,10 @@ class ArchiveStore(private val app: Context, private val gallery: PhoneGallery) 
         val output = File(folder, name)
         val temp = File.createTempFile("pending-", ".tmp", folder)
         try {
-            val media = temp.outputStream().use { SessionFiles.writeArchive(dir, it) }
+            val result = temp.outputStream().use { SessionFiles.writeArchive(dir, it) }
+            check(temp.length() == result.bytes)
             check(!output.exists() && temp.renameTo(output))
-            return FileProvider.getUriForFile(app, "dev.indoormap.archives", output) to media
+            return FileProvider.getUriForFile(app, "dev.indoormap.archives", output) to result.media
         } finally { temp.delete() }
     }
 }

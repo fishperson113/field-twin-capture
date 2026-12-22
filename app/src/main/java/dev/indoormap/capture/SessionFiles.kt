@@ -13,6 +13,8 @@ import java.util.zip.ZipOutputStream
 // A stored ZIP entry is a seekable range, even for a multi-gigabyte MP4.
 data class MediaSlice(val offset: Long, val size: Long, val mime: String)
 
+data class ArchiveResult(val bytes: Long, val media: MediaSlice?)
+
 private class CountedOutput(private val target: OutputStream) : OutputStream() {
     var position = 0L
         private set
@@ -50,7 +52,7 @@ object SessionFiles {
         zipFile.outputStream().use { writeArchive(root, it) }
     }
 
-    fun writeArchive(root: File, output: OutputStream): MediaSlice? {
+    fun writeArchive(root: File, output: OutputStream): ArchiveResult {
         val manifest = json(File(root, "manifest.json"))
         check(manifest.getString("status") != "recording") { "Stop recording before export" }
         check(!manifest.optBoolean("export_blocked", false)) { "Restart Capture to recover the interrupted audio track before exporting" }
@@ -159,7 +161,7 @@ object SessionFiles {
                     entry.crc = crc
                 }
                 zip.putNextEntry(entry)
-                if (entry.method == ZipEntry.STORED && (preview == null || path == "video.mp4")) {
+                if (entry.method == ZipEntry.STORED && entry.size > 0 && (preview == null || path == "video.mp4")) {
                     preview = MediaSlice(sink.position, entry.size,
                         if (path == "video.mp4") "video/mp4" else "image/jpeg")
                 }
@@ -173,6 +175,6 @@ object SessionFiles {
                 zip.closeEntry()
             }
         }
-        return preview
+        return ArchiveResult(sink.position, preview)
     }
 }

@@ -23,8 +23,7 @@ import java.util.UUID
 
 class AndroidCaptureRepository(context: Context) : SensorEventListener {
     private val app = context.applicationContext
-    val gallery = PhoneGallery(app)
-    val archives = ArchiveStore(app, gallery)
+    val archives = ArchiveStore(app)
     private val manager = app.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val base = File(app.filesDir, "sessions").also { it.mkdirs() }
     private val guard = Any()
@@ -61,6 +60,7 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
         synchronized(guard) {
             // This runs once per repository, before its first capture.
             if (root == null) base.listFiles().orEmpty().filter { it.isFile && it.extension == "new" }.forEach { it.delete() }
+            val sessions = mutableListOf<SessionSummary>()
             for (dir in base.listFiles().orEmpty().filter { it.isDirectory }) {
                 val file = File(dir, "manifest.json")
                 if (!file.exists()) continue
@@ -74,18 +74,15 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
                         value.put("export_blocked", false).put("status", "interrupted").put("recovery_note", "Previous writer stopped with process; audio metadata may be incomplete")
                         SessionFiles.write(file, value)
                     }
-                    if (dir != root && value.optBoolean("auto_archive")) archives.enqueue(dir)
+                    if (dir != root) {
+                        if (value.optBoolean("auto_archive")) archives.enqueue(dir)
+                        sessions.add(SessionSummary(dir.name, value.optString("site_name"),
+                            value.optString("status"), value.optLong("start_utc_ms", dir.lastModified())))
+                    }
                 }
             }
-            updateSessions()
+            mutable.value = mutable.value.copy(sessions = sessions.sortedByDescending { it.takenAt })
         }
-    }
-
-    private fun updateSessions() {
-        val sessions = base.listFiles().orEmpty().filter { it.isDirectory }.mapNotNull { dir ->
-            runCatching { val m = SessionFiles.json(File(dir, "manifest.json")); SessionSummary(dir.name, m.optString("site_name"), m.optString("status"), m.optLong("start_utc_ms",dir.lastModified())) }.getOrNull()
-        }.sortedByDescending { it.takenAt }
-        mutable.value = mutable.value.copy(sessions = sessions)
     }
 
     fun setCameraInfo(info: JSONObject) = synchronized(guard) {
@@ -116,7 +113,7 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
             manifest = JSONObject().put("schema_version", "1.2").put("start_boot_ns", startNs)
                 .put("start_utc_ms", created).put("mode", mode.name.lowercase()).put("session_id", dir.name).put("site_name", site.trim())
                 .put("created_at", Instant.now().toString()).put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
-                .put("auto_archive", true).put("gallery_copy", gallery.enabled).put("stamp", stamp)
+                .put("auto_archive", true).put("stamp", stamp)
                 .put("android_sdk", Build.VERSION.SDK_INT).put("synthetic", false).put("clock", "elapsedRealtimeNanos")
                 .put("coordinate_frame", "android_device").put("requested_imu_hz", 200).put("status", "recording")
                 .put("capabilities", capabilities).put("sensors", JSONArray(sensorTypes.filterKeys { manager.getDefaultSensor(it) != null }.values.toList()))
@@ -193,7 +190,7 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
                         .onFailure { interruptedReason = "Video metadata failed" }
                     if (event.hasError()) interruptedReason = "Video error ${event.error}"
                     try { finishInternal(interruptedReason != null, interruptedReason ?: "User stopped") }
-                    finally { if (closing) { gallery.close(); thread.quitSafely() } }
+                    finally { if (closing) { thread.quitSafely() } }
                 }
             }
         }
@@ -388,7 +385,7 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
             synchronized(guard) {
                 closing = true
                 runCatching { finishInternal(true, "Recorder closed") }
-                if (recording == null) { gallery.close(); thread.quitSafely() }
+                if (recording == null) { thread.quitSafely() }
             }
         }
     }

@@ -4,6 +4,11 @@ import android.content.*
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.MediaMetadataRetriever
+import androidx.exifinterface.media.ExifInterface
 import android.os.*
 import android.os.storage.StorageManager
 import android.provider.OpenableColumns
@@ -11,6 +16,29 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+
+data class GalleryItem(val uri: Uri, val mime: String) {
+    fun viewIntent() = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+    fun thumbnail(resolver: ContentResolver): Bitmap? =
+        resolver.openFileDescriptor(uri, "r")?.use { fd ->
+            if (mime == "video/mp4") {
+                val video = MediaMetadataRetriever()
+                try {
+                    video.setDataSource(fd.fileDescriptor)
+                    if (Build.VERSION.SDK_INT < 27) video.getFrameAtTime()
+                    else video.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 164, 164)
+                } finally { video.release() }
+            } else {
+                val rotation = ExifInterface(fd.fileDescriptor).rotationDegrees
+                val image = BitmapFactory.decodeFileDescriptor(fd.fileDescriptor, null,
+                    BitmapFactory.Options().apply { inSampleSize = 8 }) ?: return@use null
+                if (rotation == 0) image else Bitmap.createBitmap(image, 0, 0, image.width, image.height,
+                    Matrix().apply { postRotate(rotation.toFloat()) }, true)
+            }
+        }
+}
 
 /** Expose only the media range, never the adjacent ZIP entries, to the selected viewer. */
 internal class SliceReader(private val source: FileChannel, private val start: Long, private val length: Long) {

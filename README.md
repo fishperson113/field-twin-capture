@@ -1,22 +1,30 @@
 # Field Twin Capture
 
-An offline Android camera for collecting indoor mapping evidence. Open the camera, choose **Video** or **Photo** and tap the shutter. No site form, cloud account or second sensor app is required. Capture keeps the original media and records time references separately. Reconstruction and ASR can run later on a computer.
+An offline Android camera for collecting indoor mapping evidence. A photo or a video becomes a Studio-ready ZIP automatically. No account, network connection or separate sensor app is required.
 
-## Capture
+## Capture and share
 
-1. Grant camera access. Video is selected initially. Turn the microphone off before recording in private areas. Android requests microphone permission on first use. If declined, video can continue silently.
-2. Tap the red shutter to record, then the square to save. Use the white shutter during video when the device supports simultaneous capture. The flag button adds optional markers or revisits. Each standalone photo starts and saves its own capture.
-3. **⋯ → Sensors only** records motion, pressure when available and optional mono PCM audio without using the camera. The app reads Android sensors directly, independently of phyphox.
-4. Tap the thumbnail to open the latest photo or video in the phone viewer. The camera switch appears on phones with both front and rear cameras. **⋯ → Show timestamp** controls the preview.
-5. **⋯ → Export latest ZIP** opens the Android document picker. Select **Export earlier capture** for a different session. Stay in the foreground while recording.
+1. Choose **Video** or **Photo** and tap the shutter. Tap the square to stop a video. The microphone is optional. Stay in the foreground while recording. Leaving the app interrupts a take.
+2. During a video, use the white shutter for snapshots on supported devices or the flag to log a marker or revisit. Snapshots belong to the video ZIP. Each standalone photo gets its own ZIP.
+3. Find the finished ZIP in **Files → Downloads → Field Twin**. The progress ring indicates that the archive is being written. You can start another capture while the previous one saves.
+4. Tap **Share** at the lower right of the viewfinder to send the latest ZIP. Use **⋯ → Share captures…** to select one or more earlier sessions. Android lists installed apps that accept ZIPs. Each destination controls file types, attachment limits and multi-file support. Capture never sends a file automatically.
+5. Tap the thumbnail to open the latest media or **View** in the capture list to inspect an archived photo or video. The viewer gets temporary read access to the primary media only. Share sends the whole ZIP, including sound, timestamps, device metadata, markers and sensor logs.
 
-### Gallery and privacy
+### Storage and privacy
 
-**Save to gallery** is on by default. New JPEGs and finalized videos are copied into `DCIM/Field Twin` using Android MediaStore. Your phone's gallery or backup service may sync them. Turn off **⋯ → Save to gallery** before recording private areas. Android 8 and 9 require storage permission for public copies. Android 10 and newer use scoped storage without requesting access to the rest of your library.
+The ZIP is the only permanent media copy. Capture stores JPEG and MP4 entries without recompressing them. A seekable, read-only Android content provider exposes the recorded byte range to a compatible viewer. Viewing the primary media does not require extracting a second file. A video session opens its video. Additional snapshots are inside its ZIP.
 
-Private originals and timestamps remain available for export if the public copy is edited or deleted. This uses extra storage. Sensor logs, timing tables and separate PCM tracks stay private. Existing captures are never backfilled. Export any valued sessions before uninstalling or changing signing keys.
+Gallery apps do not generally index media inside ZIP or TAR archives. Open a capture from the thumbnail or **View** to send its media stream to your phone’s viewer. Capture does not create a second copy in DCIM. Existing album files from older versions are untouched. The ZIP in Downloads may contain sensitive data.
 
-The live timestamp is a preview label. Keeping it outside the pixels avoids obscuring signs and architectural details. The package contains the MP4 with optional sound, any JPEGs, IMU samples, sensor CSVs, camera timing, a time mapping, checksums and capture warnings. Read [the v1.2 contract](docs/camera-timeline.md) for clock semantics, unsupported hardware and interrupted recordings.
+The app uses [MediaStore Downloads](https://developer.android.com/training/data-storage/shared/media) on Android 10 and later. On Android 8 and 9, denying shared storage access keeps ZIPs private and shareable. Older private sessions are only packaged on request. Save them before uninstalling or changing signing keys.
+
+Temporary capture data is removed after a successful archive write and receipt. Keep free space for staging and the ZIP. If saving fails, free space and try Share again or restart Capture. Do not delete the ZIP unless you intend to discard the session.
+
+### Timestamp and sensor stamp
+
+**⋯ → Stamp photos & videos** is on by default. It adds local capture time and available acceleration magnitude (including gravity), angular speed and pressure. CameraX composites the video stamp during recording. The photo worker stamps and re-encodes JPEGs after capture, using a memory limit that can downsample large images. The stamp is permanent. Turn it off before capture to preserve clean pixels for mapping.
+
+The overlay is a visual reference. Use the raw timestamps and [session 1.2 timing tables](docs/camera-timeline.md) for alignment and ASR. The two camera modes collect available sensors directly. The reader retains support for old sensor-only sessions.
 
 ## Use on a computer
 

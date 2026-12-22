@@ -17,7 +17,6 @@ import org.json.JSONObject
 class SurveyViewModel(application: Application) : AndroidViewModel(application) {
     private val recorder = AndroidCaptureRepository(application)
     val state = recorder.state
-    val gallery = recorder.gallery
     private val mutableBusy = MutableStateFlow(false)
     val busy = mutableBusy.asStateFlow()
     private val photos = Executors.newSingleThreadExecutor()
@@ -73,6 +72,7 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
             if (single) viewModelScope.launch { recorder.finish(true) }
         }
     }
+    fun preview(id: String, launch: (Intent) -> Unit) = task { launch(archives.preview(id).viewIntent()) }
     fun share(ids: List<String>, launch: (Intent) -> Unit) = task {
         launch(Intent.createChooser(archives.share(ids), "Share capture"))
     }

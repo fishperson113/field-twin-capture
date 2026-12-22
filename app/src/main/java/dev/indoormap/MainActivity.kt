@@ -1,9 +1,7 @@
 package dev.indoormap
 
 import android.Manifest
-import android.content.Intent
 import android.os.Build
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -77,10 +75,6 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = darkColorScheme(primary = Mint, background = Color.Black)) { CameraScreen(model) }
         }
     }
-    override fun onResume() {
-        super.onResume()
-        if (::currentModel.isInitialized) currentModel.gallery.refresh()
-    }
     override fun onStop() {
         if (::currentModel.isInitialized && !isChangingConfigurations) currentModel.leaveForeground()
         super.onStop()
@@ -90,34 +84,21 @@ class MainActivity : ComponentActivity() {
 private data class CameraTools(val photo: ImageCapture?, val video: Recorder?, val canFlip: Boolean = false)
 
 @Composable
-private fun GalleryShortcut(model: SurveyViewModel, enabled: Boolean) {
+private fun ArchiveShortcut(model: SurveyViewModel, id: String?, saving: Boolean, enabled: Boolean) {
     val context = LocalContext.current
-    val latest by model.gallery.latest.collectAsStateWithLifecycle()
-    val pending by model.archives.saving.collectAsStateWithLifecycle()
-    val saving = pending.size
-    val thumbnail by produceState<android.graphics.Bitmap?>(null, latest) {
+    val thumbnail by produceState<android.graphics.Bitmap?>(null, id, saving) {
         value = null
-        val item = latest
-        if (item != null) value = withContext(Dispatchers.IO) { model.gallery.thumbnail(item) }
-    }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,context.contentResolver.getType(uri))
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-        }.onFailure { model.message("No viewer installed for this file") }
+        if (id != null && !saving) value = withContext(Dispatchers.IO) {
+            runCatching { model.archives.preview(id).thumbnail(context.contentResolver) }.getOrNull()
+        }
     }
     Box(Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = .12f))
-        .semantics { contentDescription = "Open phone gallery" }
-        .clickable(enabled = enabled && saving == 0, role = Role.Button) {
-            val opened = latest?.let { runCatching { context.startActivity(it.viewIntent()) }.isSuccess } == true
-            if (!opened) runCatching {
-                context.startActivity(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN,Intent.CATEGORY_APP_GALLERY))
-            }.onFailure {
-                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-            }
+        .semantics { contentDescription = "View latest capture" }
+        .clickable(enabled = enabled && !saving && id != null, role = Role.Button) {
+            if (id != null) model.preview(id) { context.startActivity(it) }
         }, contentAlignment = Alignment.Center) {
         val bitmap = thumbnail
-        if (saving > 0) CircularProgressIndicator(Modifier.size(20.dp),color = Color.White,strokeWidth = 2.dp)
+        if (saving) CircularProgressIndicator(Modifier.size(20.dp),color = Color.White,strokeWidth = 2.dp)
         else if (bitmap != null) Image(bitmap.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale = ContentScale.Crop)
         else Icon(painterResource(R.drawable.ic_gallery),null,tint = Color.White)
     }
@@ -128,7 +109,6 @@ private fun CameraScreen(model: SurveyViewModel) {
     val context = LocalContext.current
     val state by model.state.collectAsStateWithLifecycle()
     val busy by model.busy.collectAsStateWithLifecycle()
-    val galleryError by model.gallery.error.collectAsStateWithLifecycle()
     val archiveError by model.archives.error.collectAsStateWithLifecycle()
     val saving by model.archives.saving.collectAsStateWithLifecycle()
     val name by model.landmarkName.collectAsStateWithLifecycle()
@@ -143,7 +123,6 @@ private fun CameraScreen(model: SurveyViewModel) {
     var marker by remember { mutableStateOf(false) }
     var mic by rememberSaveable { mutableStateOf(true) }
     var showTime by remember { mutableStateOf(model.stamp) }
-    var saveMedia by remember { mutableStateOf(model.gallery.enabled) }
     fun granted(key: String) = ContextCompat.checkSelfPermission(context, key) == PackageManager.PERMISSION_GRANTED
     var camera by remember { mutableStateOf(granted(Manifest.permission.CAMERA)) }
     val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { camera = it }
@@ -168,9 +147,9 @@ private fun CameraScreen(model: SurveyViewModel) {
             askMic.launch(Manifest.permission.RECORD_AUDIO)
         } else capture(mic)
     }
+    var askedStorage by rememberSaveable { mutableStateOf(false) }
     val askStorage = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        saveMedia = it
-        model.gallery.enable(it)
+        askedStorage = true
         if (!it) model.message("Private ZIP only · use Share to send it")
         begin()
     }
@@ -187,8 +166,8 @@ private fun CameraScreen(model: SurveyViewModel) {
     val canShoot = free && (if (active) state.mode != Mode.PHOTO else ready)
     val inVideo = active && state.mode == Mode.VIDEO
     var notice by remember { mutableStateOf("") }
-    LaunchedEffect(state.message,galleryError,archiveError) {
-        notice = archiveError ?: galleryError ?: state.message.takeUnless { it == "Saved on device" || it == "Photo saved" }.orEmpty()
+    LaunchedEffect(state.message,archiveError) {
+        notice = archiveError ?: state.message.takeUnless { it == "Saved on device" || it == "Photo saved" }.orEmpty()
         if (notice.isNotEmpty()) { delay(3800); notice = "" }
     }
     Column(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding()) {
@@ -229,9 +208,8 @@ private fun CameraScreen(model: SurveyViewModel) {
                             DropdownMenuItem(text = { Text("Share captures…") }, enabled = state.sessions.isNotEmpty(),
                                 onClick = { menu = false; selected = emptySet(); sharing = true })
                             HorizontalDivider()
-                            DropdownMenuItem(text = { Text("Save to gallery") },
-                                trailingIcon = { Switch(checked = saveMedia, onCheckedChange = null) },
-                                onClick = { saveMedia = !saveMedia; model.gallery.enable(saveMedia) })
+                            Text("ZIPs · Downloads / Field Twin", fontSize = 12.sp, color = Mint,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                             DropdownMenuItem(text = { Text("Stamp photos & videos") },
                                 trailingIcon = { Switch(checked = showTime, onCheckedChange = null) },
                                 onClick = { showTime = !showTime; model.stamp = showTime; menu = false })
@@ -247,8 +225,8 @@ private fun CameraScreen(model: SurveyViewModel) {
                 if (latest != null) Box(Modifier.align(Alignment.BottomEnd).padding(14.dp)) {
                     IconButton(modifier = Modifier.background(Chip, CircleShape),
                         enabled = free && latest.id !in saving, onClick = { share(listOf(latest.id)) }) {
-                        if (latest.id in saving) CircularProgressIndicator(Modifier.size(22.dp), color = Mint, strokeWidth = 2.dp)
-                        else Icon(painterResource(R.drawable.ic_share), "Share latest ZIP", tint = Color.White)
+                        Icon(painterResource(R.drawable.ic_share), "Share latest ZIP",
+                            tint = if (latest.id in saving) Color.Gray else Color.White)
                     }
                 }
             }
@@ -273,14 +251,17 @@ private fun CameraScreen(model: SurveyViewModel) {
         }
         Row(Modifier.fillMaxWidth().padding(bottom = 22.dp),verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f),contentAlignment = Alignment.Center) {
-                if (!active) GalleryShortcut(model,free)
+                if (!active) {
+                    val id = state.sessions.firstOrNull()?.id
+                    ArchiveShortcut(model, id, id != null && id in saving, free)
+                }
             }
             Box(Modifier.size(80.dp).clip(CircleShape)
                 .border(3.dp, if (canShoot) Color.White else Color.Gray, CircleShape)
                 .semantics { contentDescription = if (active) "Stop and save" else if (mode == Mode.PHOTO) "Take photo" else "Start recording" }
                 .clickable(enabled = canShoot, role = Role.Button) {
                     if (active) model.finish()
-                    else if (Build.VERSION.SDK_INT < 29 &&
+                    else if (!askedStorage && Build.VERSION.SDK_INT < 29 &&
                         !granted(Manifest.permission.WRITE_EXTERNAL_STORAGE)) askStorage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                     else begin()
                 },contentAlignment = Alignment.Center) {
@@ -314,10 +295,14 @@ private fun CameraScreen(model: SurveyViewModel) {
                             selected = if (checked) selected - session.id else selected + session.id
                         }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked, onCheckedChange = null, enabled = session.id !in saving)
-                            Column(Modifier.padding(start = 12.dp)) {
+                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                 Text(session.site)
                                 Text(if (session.id in saving) "Saving ZIP…" else session.status, fontSize = 12.sp)
                             }
+                            TextButton(enabled = free && session.id !in saving, onClick = {
+                                sharing = false
+                                model.preview(session.id) { context.startActivity(it) }
+                            }) { Text("View") }
                         }
                     }
                 }
