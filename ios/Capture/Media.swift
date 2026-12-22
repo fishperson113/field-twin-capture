@@ -80,18 +80,13 @@ final class Media {
         writer.startSession(atSourceTime:.zero)
     }
 
-    private func ready(_ input: AVAssetWriterInput) throws -> Bool {
-        if realtime || input.isReadyForMoreMediaData { return input.isReadyForMoreMediaData }
-        // A synthetic source can pause its clock. Never block a live camera callback.
-        let deadline = bootNS() + 5_000_000_000
-        while !input.isReadyForMoreMediaData {
-            guard writer?.status == .writing, bootNS() < deadline else {
-                throw writer?.error ?? CaptureError("Encoder timed out waiting for \(input.mediaType.rawValue)")
-            }
-            Thread.sleep(forTimeInterval:0.002)
-        }
-        return true
-    }
+    #if targetEnvironment(simulator)
+    // Offline inputs may stall one track until the other catches up.
+    var acceptsVideo: Bool { video?.isReadyForMoreMediaData ?? true }
+    var acceptsAudio: Bool { audio?.isReadyForMoreMediaData ?? false }
+    func finishTestAudio() { audio?.markAsFinished(); audio = nil }
+    func finishTestVideo() { video?.markAsFinished(); video = nil }
+    #endif
 
     func frame(_ pixel: CVPixelBuffer, at time: Int64, snapshot: Int64? = nil) throws {
         guard time >= capture.start else { return }
@@ -100,7 +95,7 @@ final class Media {
         if let writer {
             if video == nil { try configure(width,height) }
             guard writer.status == .writing else { throw writer.error ?? CaptureError("Video interrupted") }
-            if let video, try ready(video), let adaptor {
+            if let video, video.isReadyForMoreMediaData, let adaptor {
                 var buffer = pixel
                 if capture.stamp {
                     var destination: CVPixelBuffer?
@@ -142,7 +137,7 @@ final class Media {
 
     func sound(_ sample: CMSampleBuffer, at time: Int64) throws {
         guard let audio, let origin = capture.origin, time >= origin else { return }
-        guard try ready(audio) else { capture.dropped += 1; return }
+        guard audio.isReadyForMoreMediaData else { capture.dropped += 1; return }
         var timing = CMSampleTimingInfo()
         guard CMSampleBufferGetSampleTimingInfo(sample, at:0, timingInfoOut:&timing) == noErr else {
             throw CaptureError("Missing audio timestamp")

@@ -13,8 +13,8 @@ for i in {1..60}; do
   sleep 1
 done
 xcrun simctl io "$udid" screenshot "$out/camera.png"
+for file in "$folder"/*.zip; do if [[ -f "$file" ]]; then cp "$file" "$out"/; fi; done
 cat "$folder/result.txt"
 grep -qx OK "$folder/result.txt"
-cp "$folder"/*.zip "$out"/
 python3 ios/Tests/verify.py "$out"
 xcrun simctl shutdown "$udid"

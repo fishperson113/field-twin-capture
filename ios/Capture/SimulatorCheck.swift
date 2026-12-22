@@ -44,8 +44,23 @@ enum SimulatorCheck {
         let capture = try Evidence(video:video,stamp:true,audio:video,lens:"synthetic",
             available:["accelerometer","gyroscope","pressure"],synthetic:true)
         let media = try Media(capture)
-        for i in 0..<(video ? 60 : 1) {
-            let t = capture.start + Int64(i)*1_000_000_000/30
+        var i = 0, a = 0
+        let frames = video ? 60 : 1
+        let packets = video ? 60 : 0
+        let deadline = bootNS() + 30_000_000_000
+        func time(_ index: Int) -> Int64 { capture.start + Int64(index)*1_000_000_000/30 }
+        while i < frames || a < packets {
+            guard bootNS() < deadline else { throw CaptureError("Encoder stalled at video \(i), audio \(a)") }
+            if i > 0, a < packets, media.acceptsAudio {
+                try media.sound(tone(a),at:time(a))
+                a += 1
+                if a == packets { media.finishTestAudio() }
+            }
+            guard i < frames, media.acceptsVideo, time(i) <= bootNS() else {
+                try await Task.sleep(nanoseconds:2_000_000)
+                continue
+            }
+            let t = time(i)
             try capture.sample("accelerometer",t,[0,0,9.80665])
             try capture.sample("gyroscope",t,[0.1,0.2,0.3])
             try capture.sample("pressure",t,[1008.2])
@@ -57,10 +72,8 @@ enum SimulatorCheck {
             let image = CIImage(color:CIColor(red:0.12,green:0.28+CGFloat(i)/180,blue:0.36))
             Media.context.render(image.cropped(to:CGRect(x:0,y:0,width:360,height:640)),to:pixel)
             try media.frame(pixel,at:t,snapshot:(!video || i == 12) ? t:nil)
-            if video {
-                try media.sound(tone(i),at:t)
-                try await Task.sleep(nanoseconds:34_000_000)
-            }
+            i += 1
+            if video && i == frames { media.finishTestVideo() }
         }
         let success = await withCheckedContinuation { result in media.finish { result.resume(returning:$0) } }
         guard success else { throw CaptureError("Encoding failed") }
