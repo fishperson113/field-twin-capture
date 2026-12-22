@@ -87,4 +87,58 @@ class PhoneGalleryTest {
             assertTrue(store.actions.isEmpty())
         } finally { gallery.close() }
     }
+
+    @Test fun shareUsesReadOnlyGrantsForEveryZip() {
+        val uris = listOf(Uri.parse("content://media/external/downloads/1"),
+            Uri.parse("content://media/external/downloads/2"))
+        for (n in 1..2) {
+            val intent = shareIntent(uris.take(n))
+            assertEquals(if (n == 1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE, intent.action)
+            assertEquals("application/zip", intent.type)
+            assertTrue(intent.hasExtra(Intent.EXTRA_STREAM))
+            assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, intent.flags)
+            val clip = requireNotNull(intent.clipData)
+            assertEquals(n, clip.itemCount)
+            for (i in 0 until n) assertEquals(uris[i], clip.getItemAt(i).uri)
+        }
+        assertTrue(runCatching { shareIntent(listOf(Uri.parse("file:///private"))) }.isFailure)
+    }
+
+    @Test fun autoZipPublishesOnlyAfterCloseAndReaderCannotExposeOtherEntries() {
+        val app = RuntimeEnvironment.getApplication()
+        val destination = temp.newFile("archive.zip")
+        val store = Store(destination)
+        store.attachInfo(app, ProviderInfo().apply { authority = MediaStore.AUTHORITY })
+        ShadowContentResolver.registerProviderInternal(MediaStore.AUTHORITY, store)
+        val gallery = PhoneGallery(app)
+        val archives = ArchiveStore(app, gallery)
+        val dir = temp.newFolder()
+        File(dir, "manifest.json").writeText("""{"status":"complete","session_id":"test","warnings":[]}""")
+        for (path in listOf("photos.json","audio.json")) File(dir, path).writeText("[]")
+        File(dir, "imu.jsonl").writeText("private motion samples")
+        val movie = File(dir, "video.mp4").apply { writeText("frame data") }
+        try {
+            val media = requireNotNull(archives.publish(dir, "my capture.zip").second)
+            assertEquals(listOf("insert 1", "publish 0"), store.actions)
+            java.util.zip.ZipFile(destination).use { zip ->
+                assertEquals(java.util.zip.ZipEntry.STORED, zip.getEntry("video.mp4").method)
+                assertNotNull(zip.getEntry("imu.jsonl"))
+                assertNotNull(zip.getEntry("index.json"))
+            }
+            destination.inputStream().use {
+                val reader = SliceReader(it.channel, media.offset, media.size)
+                val data = ByteArray(1024)
+                assertEquals(4, reader.read(6, data.size, data))
+                assertEquals("data", String(data, 0, 4))
+                assertEquals(0, reader.read(-1, 1, data))
+                assertEquals(0, reader.read(media.size, 1, data))
+                assertEquals(10, reader.read(0, data.size, data))
+                assertEquals("frame data", String(data, 0, 10))
+            }
+            store.fail = true
+            assertTrue(runCatching { archives.publish(dir, "failure.zip") }.isFailure)
+            assertEquals("delete", store.actions.last())
+            assertEquals("frame data", movie.readText())
+        } finally { gallery.close() }
+    }
 }

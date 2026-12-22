@@ -24,6 +24,7 @@ import java.util.UUID
 class AndroidCaptureRepository(context: Context) : SensorEventListener {
     private val app = context.applicationContext
     val gallery = PhoneGallery(app)
+    val archives = ArchiveStore(app, gallery)
     private val manager = app.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val base = File(app.filesDir, "sessions").also { it.mkdirs() }
     private val guard = Any()
@@ -38,7 +39,9 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
     private var landmarks = JSONArray()
     private var closures = JSONArray()
     private var audioTracks = JSONArray()
-    private var audio: AudioCapture? = null
+    private val readings = mutableMapOf<Int, Float>()
+    private var nextReading = 0L
+    private val row = StringBuilder(200)
     private var recording: Recording? = null
     private var video = JSONObject()
     private var cameraClock: BufferedWriter? = null
@@ -69,6 +72,7 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
                         value.put("export_blocked", false).put("status", "interrupted").put("recovery_note", "Previous writer stopped with process; audio metadata may be incomplete")
                         SessionFiles.write(file, value)
                     }
+                    if (dir != root && value.optBoolean("auto_archive")) archives.enqueue(dir)
                 }
             }
             updateSessions()
@@ -88,7 +92,7 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
     }
     fun message(text: String) = synchronized(guard) { mutable.value = mutable.value.copy(message = text) }
 
-    suspend fun start(mode: Mode, enableAudio: Boolean, output: Recorder? = null) = withContext(Dispatchers.IO) {
+    suspend fun start(mode: Mode, enableAudio: Boolean, output: Recorder?, stamp: Boolean) = withContext(Dispatchers.IO) {
         synchronized(guard) {
             check(!mutable.value.recording) { "Capture in progress" }
             check(!closing)
@@ -99,7 +103,7 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
             interruptedReason = null
             check(base.usableSpace > 100L * 1024 * 1024) { "Free at least 100 MB to start recording" }
             val dir = File(base, UUID.randomUUID().toString()); check(dir.mkdirs())
-            root = dir; photos = JSONArray(); landmarks = JSONArray(); closures = JSONArray(); audioTracks = JSONArray(); stats.clear()
+            root = dir; photos = JSONArray(); landmarks = JSONArray(); closures = JSONArray(); audioTracks = JSONArray(); stats.clear(); readings.clear(); nextReading = 0L
             val capabilities = JSONArray()
             sensorTypes.forEach { (type, name) ->
                 val sensor = manager.getDefaultSensor(type)
@@ -110,6 +114,7 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
             manifest = JSONObject().put("schema_version", "1.2").put("start_boot_ns", startNs)
                 .put("start_utc_ms", created).put("mode", mode.name.lowercase()).put("session_id", dir.name).put("site_name", site.trim())
                 .put("created_at", Instant.now().toString()).put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
+                .put("auto_archive", true).put("gallery_copy", gallery.enabled).put("stamp", stamp)
                 .put("android_sdk", Build.VERSION.SDK_INT).put("synthetic", false).put("clock", "elapsedRealtimeNanos")
                 .put("coordinate_frame", "android_device").put("requested_imu_hz", 200).put("status", "recording")
                 .put("capabilities", capabilities).put("sensors", JSONArray(sensorTypes.filterKeys { manager.getDefaultSensor(it) != null }.values.toList()))
@@ -118,7 +123,7 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
                     .put("Foreground only: leaving the app stops the session as interrupted"))
             writer = File(dir, "imu.jsonl").bufferedWriter()
             SessionFiles.write(File(dir, "camera.json"), cameraInfo)
-            mutable.value = RecorderState(sessionId = dir.name, recording = true, startNs = startNs, mode = mode, sessions = mutable.value.sessions)
+            mutable.value = RecorderState(sessionId = dir.name, recording = true, startNs = startNs, startUtc = created, mode = mode, sessions = mutable.value.sessions)
             event("start"); persist()
             sensorTypes.forEach { (type, name) ->
                 val sensor = manager.getDefaultSensor(type)
@@ -128,11 +133,8 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
             }
             if (mode == Mode.VIDEO) {
                 startVideo(dir, checkNotNull(output), enableAudio)
-            } else if (enableAudio) {
-                try { audio = AudioCapture(dir).also { it.start() }; mutable.value = mutable.value.copy(audioRecording = true) }
-                catch (e: Exception) { audio = null; manifest.getJSONArray("warnings").put("Audio unavailable: ${e.message}"); message("Sensors only · audio unavailable · ${e.message}") }
             }
-            persist(); updateSessions()
+            persist()
         }
     }
 
@@ -188,7 +190,6 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
                     runCatching { SessionFiles.write(File(dir,"video.json"),video) }
                         .onFailure { interruptedReason = "Video metadata failed" }
                     if (event.hasError()) interruptedReason = "Video error ${event.error}"
-                    else gallery.publish(File(dir, "video.mp4"), manifest.getLong("start_utc_ms"))
                     try { finishInternal(interruptedReason != null, interruptedReason ?: "User stopped") }
                     finally { if (closing) { gallery.close(); thread.quitSafely() } }
                 }
@@ -223,8 +224,33 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
         val record = stats.getOrPut(name) { SensorStats(first = e.timestamp) }
         if (record.count > 0 && e.timestamp <= record.last) { record.nonMonotonic++; return }
         try {
-            val values = JSONArray(); e.values.forEach { values.put(it.toDouble()) }
-            writer?.apply { write(JSONObject().put("sensor", name).put("t_ns", e.timestamp).put("values", values).put("accuracy", e.accuracy).toString()); newLine() }
+            // Only fixed sensor names and finite numbers reach this hot path.
+            if (e.values.any { !it.isFinite() }) return
+            row.setLength(0)
+            row.append("{\\"sensor\\":\\"").append(name).append("\\",\\"t_ns\\":").append(e.timestamp)
+                .append(",\\"values\\":[")
+            for (i in e.values.indices) {
+                if (i != 0) row.append(',')
+                row.append(e.values[i])
+            }
+            row.append("],\\"accuracy\\":").append(e.accuracy).append('}')
+            writer?.apply { write(row.toString()); newLine() }
+            when (e.sensor.type) {
+                Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_GYROSCOPE -> {
+                    val v = e.values
+                    readings[e.sensor.type] = kotlin.math.sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2])
+                }
+                Sensor.TYPE_PRESSURE -> readings[e.sensor.type] = e.values[0]
+            }
+            if (manifest.optBoolean("stamp") && e.timestamp >= nextReading) {
+                nextReading = e.timestamp + 500_000_000L
+                val line = listOfNotNull(
+                    readings[Sensor.TYPE_ACCELEROMETER]?.let { "%.1f m/s²".format(java.util.Locale.US,it) },
+                    readings[Sensor.TYPE_GYROSCOPE]?.let { "%.2f rad/s".format(java.util.Locale.US,it) },
+                    readings[Sensor.TYPE_PRESSURE]?.let { "%.1f hPa".format(java.util.Locale.US,it) }
+                ).joinToString("   ·   ")
+                mutable.value = mutable.value.copy(readings = line)
+            }
             if (record.count > 0) record.maxGap = maxOf(record.maxGap, e.timestamp - record.last)
             record.last = e.timestamp; record.count++
             val now = SystemClock.elapsedRealtime()
@@ -288,9 +314,11 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
                 .put("quality", "original_jpeg").put("width", image.width).put("height", image.height)
                 .put("rotation_degrees", image.imageInfo.rotationDegrees).put("crop_rect", image.cropRect.flattenToString())
                 .put("camera_metadata_path", "camera.json"))
+            if (manifest.optBoolean("stamp")) {
+                val photo = photos.getJSONObject(photos.length() - 1)
+                photo.put("stamp", Stamp.time(photo.getLong("estimated_utc_ms"))).put("readings", mutable.value.readings)
+            }
             persist()
-            gallery.publish(File(dir,path), photos.getJSONObject(photos.length()-1).getLong("estimated_utc_ms"),
-                image.imageInfo.rotationDegrees)
             mutable.value = mutable.value.copy(photoCount = photos.length(), message = "Photo saved")
         } catch (e: Exception) { message("Could not save photo · ${e.message}") }
         finally { image.close(); mutable.value = mutable.value.copy(photoPending = false) }
@@ -313,9 +341,6 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
             manager.unregisterListener(this)
             mutable.value = mutable.value.copy(recording = false, audioRecording = false, stopping = false)
             var failed = interrupted || (mutable.value.mode == Mode.PHOTO && photos.length() == 0)
-            try { audio?.let { audioTracks.put(it.stop()); if (it.failure != null) failed = true } }
-            catch (e: Exception) { failed = true; manifest.put("export_blocked", true); manifest.getJSONArray("warnings").put("Audio stop failed: ${e.message}") }
-            audio = null
             try { cameraClock?.close() } catch (_: Exception) { failed = true; manifest.getJSONArray("warnings").put("Incomplete camera clock") }
             cameraClock = null
             try { statusClock?.close() } catch (_: Exception) { failed = true; manifest.getJSONArray("warnings").put("Incomplete recorder clock") }
@@ -329,23 +354,12 @@ class AndroidCaptureRepository(context: Context) : SensorEventListener {
             manifest.put("end_boot_ns", SystemClock.elapsedRealtimeNanos()).put("sensor_summary", summary).put("status", if (failed) "interrupted" else "complete").put("stop_reason", reason)
                 .put("finished_at", Instant.now().toString())
             persist(); mutable.value = mutable.value.copy(sampleCount = stats.values.sumOf { it.count }, message = if (failed) "Interrupted · $reason" else "Saved on device")
-            updateSessions()
-        }
-    }
-
-    suspend fun export(id: String): File = withContext(Dispatchers.IO) {
-        synchronized(guard) {
-            check(!mutable.value.recording) { "Stop recording before export" }
-            require(id.matches(Regex("[a-fA-F0-9-]{36}"))) { "Invalid session ID" }
-            val dir = File(base, id); check(dir.isDirectory)
-            val temp = File(app.cacheDir, "$id.zip")
-            try {
-                SessionFiles.export(dir, temp)
-                temp
-            } catch (error: Exception) {
-                temp.delete()
-                throw error
-            }
+            val dir = checkNotNull(root)
+            val session = SessionSummary(dir.name, manifest.getString("site_name"), manifest.getString("status"),
+                manifest.getLong("start_utc_ms"))
+            archives.enqueue(dir)
+            mutable.value = mutable.value.copy(sessions = listOf(session) + mutable.value.sessions)
+            root = null
         }
     }
 

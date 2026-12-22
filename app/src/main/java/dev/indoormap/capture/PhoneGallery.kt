@@ -1,17 +1,14 @@
 package dev.indoormap.capture
 
-import android.Manifest
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Size
-import androidx.core.content.ContextCompat
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,8 +27,6 @@ class PhoneGallery(private val context: Context) {
     private val queue = Executors.newSingleThreadExecutor()
     private val mutableLatest = MutableStateFlow<GalleryItem?>(null)
     val latest = mutableLatest.asStateFlow()
-    private val mutableSaving = MutableStateFlow(0)
-    val saving = mutableSaving.asStateFlow()
     private val mutableError = MutableStateFlow<String?>(null)
     val error = mutableError.asStateFlow()
     val enabled get() = prefs.getBoolean("enabled", true)
@@ -57,7 +52,19 @@ class PhoneGallery(private val context: Context) {
     }
 
     fun thumbnail(item: GalleryItem): Bitmap? = runCatching {
-        if (Build.VERSION.SDK_INT >= 29) resolver.loadThumbnail(item.uri, Size(164,164), null)
+        if (item.uri.authority == ArchivePreview.AUTHORITY) {
+            resolver.openFileDescriptor(item.uri, "r")?.use { fd ->
+                if (item.mime == "video/mp4") {
+                    val video = android.media.MediaMetadataRetriever()
+                    try {
+                        video.setDataSource(fd.fileDescriptor)
+                        if (Build.VERSION.SDK_INT < 27) video.frameAtTime
+                        else video.getScaledFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 164, 164)
+                    } finally { video.release() }
+                } else android.graphics.BitmapFactory.decodeFileDescriptor(fd.fileDescriptor, null,
+                    android.graphics.BitmapFactory.Options().apply { inSampleSize = 8 })
+            }
+        } else if (Build.VERSION.SDK_INT >= 29) resolver.loadThumbnail(item.uri, Size(164,164), null)
         else {
             @Suppress("DEPRECATION")
             if (item.mime.startsWith("video/")) MediaStore.Video.Thumbnails.getThumbnail(
@@ -67,25 +74,19 @@ class PhoneGallery(private val context: Context) {
         }
     }.getOrNull()
 
-    fun publish(file: File, takenMillis: Long, rotation: Int = 0) {
-        if (!enabled) return
-        if (Build.VERSION.SDK_INT < 29 && ContextCompat.checkSelfPermission(context,
-                Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-            mutableError.value = "Private copy saved. Allow storage access to save to Gallery."
-            return
-        }
-        synchronized(mutableSaving) { mutableSaving.value++ }
-        queue.execute {
-            try {
-                val item = write(file,takenMillis,rotation)
-                prefs.edit().putString("last", item.uri.toString()).putString("mime",item.mime).apply()
-                mutableLatest.value = item
-                mutableError.value = null
-            } catch (_: Exception) {
-                mutableError.value = "Saved privately. Gallery copy failed. Export the original from the menu."
-            } finally {
-                synchronized(mutableSaving) { mutableSaving.value-- }
-            }
+    internal fun remember(item: GalleryItem) {
+        prefs.edit().putString("last", item.uri.toString()).putString("mime",item.mime).apply()
+        mutableLatest.value = item
+        mutableError.value = null
+    }
+
+    // Called by the archive worker before staging files are released.
+    internal fun publish(file: File, takenMillis: Long, rotation: Int, fallback: GalleryItem?) {
+        try {
+            remember(write(file, takenMillis, rotation))
+        } catch (_: Exception) {
+            if (fallback != null) remember(fallback)
+            mutableError.value = "ZIP saved · Gallery copy unavailable"
         }
     }
 

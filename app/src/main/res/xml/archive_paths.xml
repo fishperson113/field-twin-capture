@@ -1,0 +1,4 @@
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <files-path name="private" path="archives/" />
+    <external-path name="downloads" path="Download/Field Twin/" />
+</paths>

@@ -14,7 +14,6 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.hardware.camera2.*
 import android.os.Bundle
-import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -25,7 +24,9 @@ import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
+import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.Preview
+import dev.indoormap.capture.VideoStamp
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.*
 import androidx.camera.view.PreviewView
@@ -92,7 +93,8 @@ private data class CameraTools(val photo: ImageCapture?, val video: Recorder?, v
 private fun GalleryShortcut(model: SurveyViewModel, enabled: Boolean) {
     val context = LocalContext.current
     val latest by model.gallery.latest.collectAsStateWithLifecycle()
-    val saving by model.gallery.saving.collectAsStateWithLifecycle()
+    val pending by model.archives.saving.collectAsStateWithLifecycle()
+    val saving = pending.size
     val thumbnail by produceState<android.graphics.Bitmap?>(null, latest) {
         value = null
         val item = latest
@@ -127,6 +129,8 @@ private fun CameraScreen(model: SurveyViewModel) {
     val state by model.state.collectAsStateWithLifecycle()
     val busy by model.busy.collectAsStateWithLifecycle()
     val galleryError by model.gallery.error.collectAsStateWithLifecycle()
+    val archiveError by model.archives.error.collectAsStateWithLifecycle()
+    val saving by model.archives.saving.collectAsStateWithLifecycle()
     val name by model.landmarkName.collectAsStateWithLifecycle()
     val active = state.recording
     val free = !busy && !state.photoPending && !state.stopping
@@ -134,10 +138,11 @@ private fun CameraScreen(model: SurveyViewModel) {
     var front by rememberSaveable { mutableStateOf(false) }
     var tools by remember { mutableStateOf(CameraTools(null,null)) }
     var menu by remember { mutableStateOf(false) }
-    var exporting by rememberSaveable { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(emptySet<String>()) }
     var marker by remember { mutableStateOf(false) }
     var mic by rememberSaveable { mutableStateOf(true) }
-    var showTime by rememberSaveable { mutableStateOf(true) }
+    var showTime by remember { mutableStateOf(model.stamp) }
     var saveMedia by remember { mutableStateOf(model.gallery.enabled) }
     fun granted(key: String) = ContextCompat.checkSelfPermission(context, key) == PackageManager.PERMISSION_GRANTED
     var camera by remember { mutableStateOf(granted(Manifest.permission.CAMERA)) }
@@ -146,7 +151,6 @@ private fun CameraScreen(model: SurveyViewModel) {
     val ready = when(mode) {
         Mode.PHOTO -> tools.photo != null
         Mode.VIDEO -> tools.video != null
-        Mode.SENSORS -> true
     }
     fun capture(sound: Boolean) {
         if (ready && !active && free) model.start(mode,sound,tools.video,tools.photo)
@@ -167,14 +171,13 @@ private fun CameraScreen(model: SurveyViewModel) {
     val askStorage = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         saveMedia = it
         model.gallery.enable(it)
-        if (!it) model.message("Gallery off · saved privately")
+        if (!it) model.message("Private ZIP only · use Share to send it")
         begin()
     }
-    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { model.writeExport(it) }
-    fun export(id: String) {
+    fun share(ids: List<String>) {
         menu = false
-        exporting = false
-        model.prepareExport(id) { exporter.launch(it) }
+        sharing = false
+        model.share(ids) { context.startActivity(it) }
     }
     DisposableEffect(active) {
         val window = (context as? Activity)?.window
@@ -184,16 +187,14 @@ private fun CameraScreen(model: SurveyViewModel) {
     val canShoot = free && (if (active) state.mode != Mode.PHOTO else ready)
     val inVideo = active && state.mode == Mode.VIDEO
     var notice by remember { mutableStateOf("") }
-    LaunchedEffect(state.message,galleryError) {
-        notice = galleryError ?: state.message.takeUnless { it == "Saved on device" || it == "Photo saved" }.orEmpty()
+    LaunchedEffect(state.message,galleryError,archiveError) {
+        notice = archiveError ?: galleryError ?: state.message.takeUnless { it == "Saved on device" || it == "Photo saved" }.orEmpty()
         if (notice.isNotEmpty()) { delay(3800); notice = "" }
     }
     Column(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding()) {
         Box(Modifier.fillMaxWidth().weight(1f)) {
-            if (mode == Mode.SENSORS) {
-                Text("Motion & pressure", Modifier.align(Alignment.Center), color = Mint, fontSize = 24.sp)
-            } else if (camera) {
-                CameraPanel(model,mode,front,{ tools = it },Modifier.fillMaxSize())
+            if (camera) {
+                CameraPanel(model,mode,front,showTime,{ tools = it },Modifier.fillMaxSize())
             } else {
                 Button(onClick = { askCamera.launch(Manifest.permission.CAMERA) }, modifier = Modifier.align(Alignment.Center)) {
                     Text("Allow camera")
@@ -215,7 +216,7 @@ private fun CameraScreen(model: SurveyViewModel) {
                     Row(Modifier.align(Alignment.Center).background(Chip,CircleShape)
                         .padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(9.dp).background(Red,CircleShape))
-                        val seconds = (if (inVideo) state.videoNs else SystemClock.elapsedRealtimeNanos() - state.startNs) / 1_000_000_000L
+                        val seconds = state.videoNs / 1_000_000_000L
                         Text("  %02d:%02d".format(seconds / 60,seconds % 60),color = Color.White,fontWeight = FontWeight.Bold)
                     }
                 }
@@ -225,20 +226,15 @@ private fun CameraScreen(model: SurveyViewModel) {
                             Icon(painterResource(R.drawable.ic_more),"Camera options",tint = Color.White)
                         }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            val latest = state.sessions.firstOrNull()
-                            DropdownMenuItem(text = { Text("Export latest ZIP") },enabled = latest != null,
-                                onClick = { latest?.let { export(it.id) } })
-                            DropdownMenuItem(text = { Text("Export earlier capture…") },enabled = state.sessions.isNotEmpty(),
-                                onClick = { menu = false; exporting = true })
+                            DropdownMenuItem(text = { Text("Share captures…") }, enabled = state.sessions.isNotEmpty(),
+                                onClick = { menu = false; selected = emptySet(); sharing = true })
                             HorizontalDivider()
                             DropdownMenuItem(text = { Text("Save to gallery") },
                                 trailingIcon = { Switch(checked = saveMedia, onCheckedChange = null) },
                                 onClick = { saveMedia = !saveMedia; model.gallery.enable(saveMedia) })
-                            DropdownMenuItem(text = { Text("Show timestamp") },
+                            DropdownMenuItem(text = { Text("Stamp photos & videos") },
                                 trailingIcon = { Switch(checked = showTime, onCheckedChange = null) },
-                                onClick = { showTime = !showTime })
-                            if (mode != Mode.SENSORS) DropdownMenuItem(text = { Text("Sensors only") },
-                                onClick = { menu = false; mode = Mode.SENSORS })
+                                onClick = { showTime = !showTime; model.stamp = showTime; menu = false })
                         }
                     } else if (mode != Mode.PHOTO) IconButton(modifier = Modifier.background(Chip,CircleShape),
                         enabled = free, onClick = { marker = true }) {
@@ -246,14 +242,29 @@ private fun CameraScreen(model: SurveyViewModel) {
                     }
                 }
             }
+            if (!active) {
+                val latest = state.sessions.firstOrNull()
+                if (latest != null) Box(Modifier.align(Alignment.BottomEnd).padding(14.dp)) {
+                    IconButton(modifier = Modifier.background(Chip, CircleShape),
+                        enabled = free && latest.id !in saving, onClick = { share(listOf(latest.id)) }) {
+                        if (latest.id in saving) CircularProgressIndicator(Modifier.size(22.dp), color = Mint, strokeWidth = 2.dp)
+                        else Icon(painterResource(R.drawable.ic_share), "Share latest ZIP", tint = Color.White)
+                    }
+                }
+            }
             if (showTime) Box(Modifier.align(Alignment.BottomStart).padding(14.dp)
-                .background(Chip,RoundedCornerShape(8.dp)).padding(horizontal = 10.dp,vertical = 5.dp)) { ClockLabel() }
+                .background(Chip,RoundedCornerShape(8.dp)).padding(horizontal = 10.dp,vertical = 5.dp)) {
+                Column {
+                    ClockLabel()
+                    if (active && state.readings.isNotEmpty()) Text(state.readings, fontSize = 11.sp, color = Mint)
+                }
+            }
             if (notice.isNotEmpty()) Text(notice,Modifier.align(Alignment.BottomCenter).padding(horizontal = 18.dp,vertical = 62.dp)
                 .background(Chip,RoundedCornerShape(12.dp)).padding(12.dp),color = Color.White,fontSize = 14.sp)
             if (busy) LinearProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth())
         }
         Row(Modifier.fillMaxWidth().height(54.dp), horizontalArrangement = Arrangement.Center) {
-            for (choice in if (mode == Mode.SENSORS) Mode.entries else listOf(Mode.PHOTO,Mode.VIDEO)) {
+            for (choice in Mode.entries) {
                 if (!active || mode == choice) TextButton(enabled = !active && free, onClick = { mode = choice }) {
                     Text(choice.name,color = if (mode == choice) Mint else Color.LightGray, fontWeight = FontWeight.SemiBold,
                         letterSpacing = 1.sp, fontSize = 13.sp)
@@ -269,7 +280,7 @@ private fun CameraScreen(model: SurveyViewModel) {
                 .semantics { contentDescription = if (active) "Stop and save" else if (mode == Mode.PHOTO) "Take photo" else "Start recording" }
                 .clickable(enabled = canShoot, role = Role.Button) {
                     if (active) model.finish()
-                    else if (mode != Mode.SENSORS && saveMedia && Build.VERSION.SDK_INT < 29 &&
+                    else if (Build.VERSION.SDK_INT < 29 &&
                         !granted(Manifest.permission.WRITE_EXTERNAL_STORAGE)) askStorage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                     else begin()
                 },contentAlignment = Alignment.Center) {
@@ -283,7 +294,7 @@ private fun CameraScreen(model: SurveyViewModel) {
                         Box(Modifier.size(40.dp).background(if (free) Color.White else Color.Gray,CircleShape)
                             .semantics { contentDescription = "Take photo during video" })
                     }
-                } else if (!active && mode != Mode.SENSORS && tools.canFlip) {
+                } else if (!active && tools.canFlip) {
                     IconButton(modifier = Modifier.size(52.dp).background(Color.White.copy(alpha = .12f),CircleShape),
                         enabled = free, onClick = { front = !front }) {
                         Icon(painterResource(R.drawable.ic_flip),"Switch camera",tint = Color.White, modifier = Modifier.size(28.dp))
@@ -292,18 +303,30 @@ private fun CameraScreen(model: SurveyViewModel) {
             }
         }
     }
-    if (exporting) AlertDialog(onDismissRequest = { exporting = false },
-        title = { Text("Export for Studio") }, text = {
-            if (state.sessions.isEmpty()) Text("Your photos and recordings will appear here.")
-            else LazyColumn(Modifier.heightIn(max = 380.dp)) {
-                items(state.sessions,key = { it.id }) { session ->
-                    TextButton(enabled = free, onClick = { export(session.id) }, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.weight(1f)) { Text(session.site); Text(session.status,color = Color.LightGray,fontSize = 12.sp) }
-                        Text("ZIP")
+    if (sharing) AlertDialog(onDismissRequest = { sharing = false },
+        title = { Text("Share captures") }, text = {
+            Column {
+                Text("One ZIP per capture, including sound and sensor logs when recorded.", fontSize = 13.sp)
+                LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                    items(state.sessions, key = { it.id }) { session ->
+                        val checked = session.id in selected
+                        Row(Modifier.fillMaxWidth().clickable(enabled = session.id !in saving) {
+                            selected = if (checked) selected - session.id else selected + session.id
+                        }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked, onCheckedChange = null, enabled = session.id !in saving)
+                            Column(Modifier.padding(start = 12.dp)) {
+                                Text(session.site)
+                                Text(if (session.id in saving) "Saving ZIP…" else session.status, fontSize = 12.sp)
+                            }
+                        }
                     }
                 }
             }
-        },confirmButton = { TextButton(onClick = { exporting = false }) { Text("Close") } })
+        }, confirmButton = {
+            TextButton(enabled = free && selected.isNotEmpty(), onClick = { share(selected.toList()) }) {
+                Text("Share (${selected.size})")
+            }
+        }, dismissButton = { TextButton(onClick = { sharing = false }) { Text("Cancel") } })
     if (marker && active) AlertDialog(onDismissRequest = { marker = false },
         title = { Text("Mark a place") }, text = { OutlinedTextField(name,{ model.landmarkName.value = it },label = { Text("Label") }) },
         confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { model.landmark(false); marker = false }) { Text("Mark") } },
@@ -320,11 +343,11 @@ private fun ClockLabel() {
 
 @androidx.annotation.OptIn(markerClass = [ExperimentalCamera2Interop::class])
 @Composable
-private fun CameraPanel(model: SurveyViewModel, mode: Mode, front: Boolean, onReady: (CameraTools) -> Unit, modifier: Modifier) {
+private fun CameraPanel(model: SurveyViewModel, mode: Mode, front: Boolean, stamp: Boolean, onReady: (CameraTools) -> Unit, modifier: Modifier) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val view = remember { PreviewView(context).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE } }
-    DisposableEffect(owner,mode,front) {
+    DisposableEffect(owner,mode,front,stamp) {
         var disposed = false
         var provider: ProcessCameraProvider? = null
         val builder = Preview.Builder()
@@ -338,6 +361,9 @@ private fun CameraPanel(model: SurveyViewModel, mode: Mode, front: Boolean, onRe
         val recorder = if (mode == Mode.VIDEO) Recorder.Builder().setQualitySelector(
             QualitySelector.fromOrderedList(listOf(Quality.FHD,Quality.HD,Quality.SD),FallbackStrategy.lowerQualityOrHigherThan(Quality.HD))).build() else null
         val video = recorder?.let { VideoCapture.withOutput(it) }
+        val overlay = if (video != null && stamp) VideoStamp({ model.state.value }) {
+            model.message("Video stamp unavailable · turn off stamps and retry")
+        } else null
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             if (!disposed) try {
@@ -348,15 +374,23 @@ private fun CameraPanel(model: SurveyViewModel, mode: Mode, front: Boolean, onRe
                 val selector = if (hasBack && (!front || !hasFront)) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
                 preview.setSurfaceProvider(view.surfaceProvider)
                 var supportsPhoto = true
-                val bound = if (video == null) system.bindToLifecycle(owner, selector, preview, photo)
-                else try { system.bindToLifecycle(owner, selector, preview, video, photo) }
-                catch (_: IllegalArgumentException) {
+                fun bind(includePhoto: Boolean): androidx.camera.core.Camera {
+                    val group = UseCaseGroup.Builder().addUseCase(preview)
+                    if (includePhoto) group.addUseCase(photo)
+                    if (video != null) group.addUseCase(video)
+                    if (overlay != null) group.addEffect(overlay.effect)
+                    return system.bindToLifecycle(owner, selector, group.build())
+                }
+                val bound = try { bind(true) }
+                catch (error: IllegalArgumentException) {
+                    if (video == null) throw error
                     supportsPhoto = false
                     system.unbind(preview,video,photo)
-                    system.bindToLifecycle(owner, selector, preview, video)
+                    bind(false)
                 }
                 val info = Camera2CameraInfo.from(bound.cameraInfo)
                 val source = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)
+                overlay?.realtime = source == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
                 val meta = JSONObject().put("available", true).put("camera_id", info.cameraId)
                     .put("timestamp_realtime", source == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME)
                     .put("timestamp_source", source ?: JSONObject.NULL)
@@ -371,7 +405,7 @@ private fun CameraPanel(model: SurveyViewModel, mode: Mode, front: Boolean, onRe
                 onReady(CameraTools(null,null))
             }
         }, ContextCompat.getMainExecutor(context))
-        onDispose { disposed = true; onReady(CameraTools(null,null)); provider?.unbind(*listOfNotNull(preview, photo, video).toTypedArray()) }
+        onDispose { disposed = true; onReady(CameraTools(null,null)); provider?.unbind(*listOfNotNull(preview, photo, video).toTypedArray()); overlay?.close() }
     }
     AndroidView(factory = { view }, modifier = modifier)
 }

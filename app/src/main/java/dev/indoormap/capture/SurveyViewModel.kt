@@ -1,7 +1,7 @@
 package dev.indoormap.capture
 
 import android.app.Application
-import android.net.Uri
+import android.content.Intent
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
@@ -9,13 +9,10 @@ import androidx.camera.video.Recorder
 import java.util.concurrent.Executors
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.File
 
 class SurveyViewModel(application: Application) : AndroidViewModel(application) {
     private val recorder = AndroidCaptureRepository(application)
@@ -25,8 +22,11 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
     val busy = mutableBusy.asStateFlow()
     private val photos = Executors.newSingleThreadExecutor()
     val landmarkName = MutableStateFlow("")
-    private var pendingExport: File? = null
-    private var exportNote = ""
+    val archives = recorder.archives
+    private val settings = application.getSharedPreferences("camera", Application.MODE_PRIVATE)
+    var stamp: Boolean
+        get() = settings.getBoolean("stamp", true)
+        set(value) { settings.edit().putBoolean("stamp", value).apply() }
     init { viewModelScope.launch { recorder.refresh() } }
     private fun task(action: suspend () -> Unit) {
         if (mutableBusy.value) return
@@ -38,7 +38,7 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
     }
     fun start(mode: Mode, audio: Boolean, video: Recorder?, camera: ImageCapture?) = task {
         try {
-            recorder.start(mode, audio && mode != Mode.PHOTO, video)
+            recorder.start(mode, audio && mode != Mode.PHOTO, video, stamp)
             if (mode == Mode.PHOTO) photo(checkNotNull(camera))
         }
         catch (e: Exception) { runCatching { recorder.finish(true) }; throw e }
@@ -73,30 +73,8 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
             if (single) viewModelScope.launch { recorder.finish(true) }
         }
     }
-    fun prepareExport(id: String, ready: (String) -> Unit) = task {
-        pendingExport = recorder.export(id)
-        exportNote = withContext(Dispatchers.IO) {
-            val sync = File(getApplication<Application>().filesDir, "sessions/$id/sync.json")
-            if (!sync.isFile) "" else {
-                val report = SessionFiles.json(sync)
-                if (report.getJSONArray("warnings").length() > 0) " · Check sync.json warnings" else ""
-            }
-        }
-        ready("field-twin-$id.zip")
-    }
-    fun writeExport(uri: Uri?) {
-        val file = pendingExport ?: return
-        pendingExport = null
-        if (uri == null) { file.delete(); recorder.message("Export cancelled · original kept on device"); return }
-        task {
-            withContext(Dispatchers.IO) {
-                try {
-                    val out = getApplication<Application>().contentResolver.openOutputStream(uri) ?: error("Could not open the destination")
-                    out.use { output -> file.inputStream().use { it.copyTo(output) } }
-                } finally { file.delete() } // Only the generated cache ZIP; original session remains intact.
-            }
-            recorder.message("ZIP saved$exportNote")
-        }
+    fun share(ids: List<String>, launch: (Intent) -> Unit) = task {
+        launch(Intent.createChooser(archives.share(ids), "Share capture"))
     }
     override fun onCleared() { recorder.close(); photos.shutdown() }
 }

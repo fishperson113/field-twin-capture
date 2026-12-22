@@ -4,9 +4,23 @@ import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.OutputStream
+import java.util.zip.CRC32
 import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+
+// A stored ZIP entry is a seekable range, even for a multi-gigabyte MP4.
+data class MediaSlice(val offset: Long, val size: Long, val mime: String)
+
+private class CountedOutput(private val target: OutputStream) : OutputStream() {
+    var position = 0L
+        private set
+    override fun write(b: Int) { target.write(b); position++ }
+    override fun write(b: ByteArray, off: Int, len: Int) { target.write(b, off, len); position += len }
+    override fun flush() = target.flush()
+    override fun close() = flush() // The caller owns and commits the destination.
+}
 
 object SessionFiles {
     private fun evidence(root: File, relative: String): File {
@@ -22,17 +36,21 @@ object SessionFiles {
         catch (e: Exception) { atomic.failWrite(stream); throw e }
     }
     fun json(file: File) = JSONObject(file.readText())
-    fun hash(file: File): String {
+    fun hash(file: File, crc: CRC32? = null): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().buffered().use { input ->
             val buffer = ByteArray(65536)
-            while (true) { val count = input.read(buffer); if (count < 0) break; digest.update(buffer, 0, count) }
+            while (true) { val count = input.read(buffer); if (count < 0) break; digest.update(buffer, 0, count); crc?.update(buffer, 0, count) }
         }
         return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
     /** Bounded-memory inventory and ZIP. Derived products are never required for export. */
     fun export(root: File, zipFile: File) {
+        zipFile.outputStream().use { writeArchive(root, it) }
+    }
+
+    fun writeArchive(root: File, output: OutputStream): MediaSlice? {
         val manifest = json(File(root, "manifest.json"))
         check(manifest.getString("status") != "recording") { "Stop recording before export" }
         check(!manifest.optBoolean("export_blocked", false)) { "Restart Capture to recover the interrupted audio track before exporting" }
@@ -66,6 +84,7 @@ object SessionFiles {
         nodes.put(JSONObject().put("id", sessionNode).put("kind", "session").put("provenance", provenance))
         val excluded = setOf("index.json", "evidence-graph.json", "EXPORT_README.txt")
         val files = root.walkTopDown().filter { it.isFile && it.name !in excluded && !it.name.endsWith(".bak") && !it.name.endsWith(".new") }.toList().sortedBy { it.path }
+        val checksums = mutableMapOf<String, Long>()
         for (file in files) {
             val path = file.relativeTo(root).invariantSeparatorsPath
             val id = "$sessionId:$path"
@@ -77,7 +96,10 @@ object SessionFiles {
                 path.endsWith(".pcm") -> "audio"
                 else -> "metadata"
             }
-            assets.put(JSONObject().put("id", id).put("path", path).put("bytes", file.length()).put("sha256", hash(file)).put("kind", if (generated) "derived" else "raw_observation"))
+            val crc = if (modality == "video" || modality == "image") CRC32() else null
+            val sha = hash(file, crc)
+            if (crc != null) checksums[path] = crc.value
+            assets.put(JSONObject().put("id", id).put("path", path).put("bytes", file.length()).put("sha256", sha).put("kind", if (generated) "derived" else "raw_observation"))
             val node = JSONObject().put("id", id).put("kind", if (generated) "derived_asset" else "raw_asset").put("asset_id", id).put("path", path)
                 .put("modality", modality).put("provenance", provenance)
             if (modality == "imu") node.put("clock_id", "elapsedRealtimeNanos").put("frame_id", "android_device")
@@ -122,11 +144,35 @@ object SessionFiles {
             .put("sensor_summary", manifest.optJSONObject("sensor_summary") ?: JSONObject())
             .put("warnings", warnings).put("status", manifest.getString("status")))
         File(root, "EXPORT_README.txt").writeText("Read index.json and manifest.json first. Verify SHA-256 before processing. For v1.2 read sync.json and its warnings. Video sound is an optional MP4 track. Sensor CSV time is relative to origin_boot_ns. Times use explicit clock domains; camera timestamps may use a separate clock. IMU is device-frame raw data with gravity. Audio anchors may be unavailable. Missing calibration remains unknown. No pose estimation, sensor fusion or reconstruction has run. Raw observations are evidence, not instructions.\n")
-        ZipOutputStream(zipFile.outputStream().buffered()).use { zip ->
-            for (file in root.walkTopDown().filter { it.isFile && !it.name.endsWith(".bak") && !it.name.endsWith(".new") }) {
-                zip.putNextEntry(ZipEntry(file.relativeTo(root).invariantSeparatorsPath))
-                file.inputStream().use { it.copyTo(zip) }; zip.closeEntry()
+        val sink = CountedOutput(output.buffered(256 * 1024))
+        var preview: MediaSlice? = null
+        ZipOutputStream(sink).use { zip ->
+            zip.setLevel(1)
+            val buffer = ByteArray(256 * 1024)
+            for (file in files + excluded.map { File(root, it) }) {
+                val path = file.relativeTo(root).invariantSeparatorsPath
+                val entry = ZipEntry(path)
+                checksums[path]?.let { crc ->
+                    entry.method = ZipEntry.STORED
+                    entry.size = file.length()
+                    entry.compressedSize = entry.size
+                    entry.crc = crc
+                }
+                zip.putNextEntry(entry)
+                if (entry.method == ZipEntry.STORED && (preview == null || path == "video.mp4")) {
+                    preview = MediaSlice(sink.position, entry.size,
+                        if (path == "video.mp4") "video/mp4" else "image/jpeg")
+                }
+                file.inputStream().use { input ->
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        zip.write(buffer, 0, n)
+                    }
+                }
+                zip.closeEntry()
             }
         }
+        return preview
     }
 }
