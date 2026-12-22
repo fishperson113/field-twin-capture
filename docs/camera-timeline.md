@@ -18,6 +18,10 @@ A capture is one video with optional snapshots or one standalone photo. The app 
 | landmarks.json, loop_closures.json | Manual labels and revisits on the boot clock |
 | index.json, evidence-graph.json | Asset lengths, SHA-256 hashes, modalities and provenance |
 
+## Platform clocks
+
+The fields below describe the Android implementation. The [iPhone writer](ios.md#session-12) preserves the same package layout and clock labels with an explicit iOS device frame, native clock and sample provenance. Never compare boot timestamps between devices or across reboots.
+
 ## Mapping
 
 Android sensor events use elapsed realtime including suspend. At session start Capture records a nearby UTC millisecond reading. Use UTC for display and approximate chronology across sessions. Boot timestamps apply only to the same boot. Clock changes on the device must never move observations within a clip.
