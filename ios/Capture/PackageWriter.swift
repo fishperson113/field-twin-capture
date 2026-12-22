@@ -20,12 +20,21 @@ enum PackageWriter {
             let log = try Log(dir.appendingPathComponent(table), "sample,pts_us,keyframe,Time (s)\n")
             var count = 0, first = Int64.max, last = Int64.min
             while let sample = output.copyNextSampleBuffer() {
-                let pts = ns(sample.presentationTimeStamp) / 1000
-                guard sample.presentationTimeStamp.isNumeric else { continue }
+                // AVAssetReader emits empty edit markers and can group many AAC
+                // packets in one CMSampleBuffer. Index only actual encoded samples.
+                let n = CMSampleBufferGetNumSamples(sample)
+                guard n > 0, CMSampleBufferGetTotalSampleSize(sample) > 0 else { continue }
                 let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[String: Any]]
-                let delta = attachments?.first?[kCMSampleAttachmentKey_NotSync as String] as? Bool ?? false
-                try log.add("\(count),\(pts),\(delta ? 0 : 1),\(Double(pts) / 1e6)")
-                first = min(first, pts); last = max(last, pts); count += 1
+                for i in 0..<n {
+                    var timing = CMSampleTimingInfo()
+                    guard CMSampleBufferGetSampleTimingInfo(sample, at:i, timingInfoOut:&timing) == noErr,
+                          timing.presentationTimeStamp.isNumeric else { throw CaptureError("Missing packet timestamp") }
+                    let pts = ns(timing.presentationTimeStamp) / 1000
+                    let flags = (attachments?.count ?? 0) > i ? attachments?[i] : nil
+                    let delta = flags?[kCMSampleAttachmentKey_NotSync as String] as? Bool ?? false
+                    try log.add("\(count),\(pts),\(delta ? 0 : 1),\(Double(pts) / 1e6)")
+                    first = min(first, pts); last = max(last, pts); count += 1
+                }
             }
             try log.close()
             guard reader.status == .completed else { throw CaptureError("Incomplete MP4 sample table") }

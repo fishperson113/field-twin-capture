@@ -1,4 +1,5 @@
 """Check actual simulator output using the Android capture reader."""
+import csv
 import json
 import sys
 import tempfile
@@ -30,7 +31,13 @@ for archive in archives:
         if mode == "video":
             print(sync["tracks"], manifest["warnings"], flush=True)
             assert sync["tracks"]["video"]["samples"] == 60, sync["tracks"]["video"]
-            assert sync["tracks"]["audio"]["samples"] > 0
+            assert sync["tracks"]["audio"]["samples"] >= 86  # two seconds of 44.1 kHz AAC
+            for name, track in sync["tracks"].items():
+                rows = list(csv.DictReader(z.read(track["table"]).decode().splitlines()))
+                pts = [int(row["pts_us"]) for row in rows]
+                assert len(rows) == track["samples"] and all(a < b for a, b in zip(pts, pts[1:])), (name, pts)
+                if name == "video":
+                    assert all(abs(t - i * 1_000_000 / 30) < 2 for i, t in enumerate(pts)), pts
             assert result["landmarks"] == 1 and len(json.loads(z.read("loop_closures.json"))) == 1
             assert abs(sync["photos"][0]["time_ns"] - 400_000_000) < 2000
         print(mode, result)
