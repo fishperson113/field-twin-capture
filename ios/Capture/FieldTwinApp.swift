@@ -37,6 +37,7 @@ struct Viewfinder: View {
     @AppStorage("stamp") private var stamp = true
     @AppStorage("microphone") private var mic = true
     @State private var video = true
+    @State private var afterHistory: (() -> Void)?
     @State private var marker = false
     @State private var label = ""
     @State private var history = false
@@ -106,7 +107,10 @@ struct Viewfinder: View {
             }
         }
         .sheet(item:$share) { ShareSheet(items:$0.items) }
-        .sheet(isPresented:$history) { captures }
+        .sheet(isPresented:$history, onDismiss:{
+            afterHistory?()
+            afterHistory = nil
+        }) { captures }
         .fullScreenCover(item:$preview) { Playback(preview:$0) }
         .alert("Mark a place",isPresented:$marker) {
             TextField("Label",text:$label)
@@ -129,7 +133,7 @@ struct Viewfinder: View {
             }
             HStack {
                 if video {
-                    Button { mic.toggle() } label: { icon(mic ? "mic.fill":"mic.slash.fill") }
+                    Button { mic.toggle() } label: { icon((camera.recording ? camera.liveMic : mic) ? "mic.fill":"mic.slash.fill") }
                         .accessibilityLabel("Microphone").disabled(camera.recording || camera.working)
                 }
                 Spacer()
@@ -220,14 +224,18 @@ struct Viewfinder: View {
                             }
                         }
                         Spacer()
-                        Button("View") { history = false; open(url) }
+                        Button("View") { afterHistory = { open(url) }; history = false }
                     }.buttonStyle(.borderless)
                 }
             }.navigationTitle("Share captures").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement:.cancellationAction) { Button("Cancel") { history = false } }
                     ToolbarItem(placement:.confirmationAction) {
-                        Button("Share (\(selected.count))") { history = false; share = Selection(items:Array(selected)) }
+                        Button("Share (\(selected.count))") {
+                            let items = camera.captures.filter { selected.contains($0) }
+                            afterHistory = { share = Selection(items:items) }
+                            history = false
+                        }
                             .disabled(selected.isEmpty)
                     }
                 }

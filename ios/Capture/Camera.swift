@@ -89,6 +89,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBu
     @Published var ready = false
     @Published var denied = false
     @Published var recording = false
+    @Published var liveMic = false
     @Published var working = false
     @Published var hasFront = false
     @Published var elapsed = 0
@@ -227,7 +228,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBu
                         catch { self.message(error.localizedDescription); self.stop(true) }
                     }
                     DispatchQueue.main.async {
-                        self.recording = video; self.working = !video; self.elapsed = 0
+                        self.liveMic = audio; self.recording = video; self.working = !video; self.elapsed = 0
                     }
                     self.queue.asyncAfter(deadline:.now()+5) { [weak self, weak take] in
                         if let self, let take, self.take === take, take.origin == nil {
@@ -274,6 +275,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBu
         guard let media, let take, buffer.presentationTimeStamp.isNumeric else { return }
         let pts = buffer.presentationTimeStamp
         let host = session.synchronizationClock.map { CMSyncConvertTime(pts,from:$0,to:CMClockGetHostTimeClock()) } ?? pts
+        guard host.isNumeric else { return }
         let t = ns(host) + hostDelta
         do {
             if output === samples { try media.sound(buffer,at:t); return }
