@@ -4,7 +4,7 @@ Capture runs on iPhone with iOS 16 or later. The SwiftUI viewfinder opens in **V
 
 ## Install and share the app
 
-The [Build iOS workflow](https://github.com/fishperson113/field-twin-capture/actions/workflows/build-ios.yml) produces an unsigned ARM64 IPA for signing and a separate Simulator build. Download the **Field-Twin-iOS** artifact from a successful run. The unsigned IPA cannot be installed by opening it on an iPhone. Never put a private certificate, account password or a list of device identifiers in this public repository.
+The [Build iOS workflow](https://github.com/fishperson113/field-twin-capture/actions/workflows/build-ios.yml) produces an unsigned ARM64 IPA for signing and a separate Simulator build. Download the **Field-Twin-iPhone-unsigned** artifact from a successful run. The unsigned IPA cannot be installed by opening it on an iPhone. Never put a private certificate, account password or a list of device identifiers in this public repository.
 
 | Who will use it | How to install |
 | --- | --- |
